@@ -7,8 +7,11 @@ Tái sử dụng trực tiếp các tool handler và hàm gọi REST API từ ``
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
+import random
 import re
 import sys
 from pathlib import Path
@@ -34,6 +37,10 @@ _RE_JP_SPACE = re.compile(rf"({_JP_CHAR})([ \u3000]+)({_JP_CHAR})")
 _RE_RUBY = re.compile(r"\{([^{}]+)\}")
 _RE_KANJI = re.compile(r"[\u4E00-\u9FFF]")
 _RE_BLANK = re.compile(r"_{3,}|＿{3,}")
+_RE_MD_BOLD = re.compile(r"\*\*[^*]+\*\*")
+_RE_OPT_PREFIX = re.compile(r"^[A-Ea-e][\.．\)]\s+")
+_RE_UNDERLINE_OR_BRACKET = re.compile(r"<u>(.*?)</u>|「(.*?)」")
+_POSITION_DEPENDENT_OPTS = ("すべて正しい", "どちらも正しい", "どれでもない")
 
 
 class QBankClient:
@@ -146,6 +153,40 @@ class QBankClient:
             kwargs["audio_engine"] = "aivis"
         return self.call("create_question", **kwargs)
 
+    def create_questions_batch(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        status: str = "nhap",
+        max_workers: int = 4,
+    ) -> dict[str, Any]:
+        """Tạo hàng loạt câu hỏi song song qua ThreadPoolExecutor (giữ nguyên rule an toàn)."""
+        if not items:
+            return {"created": [], "errors": []}
+        workers = max(1, min(int(max_workers), 8))
+        created: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+
+        def _submit(idx: int, raw: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            payload = dict(raw)
+            payload["status"] = status
+            if payload.get("audio_script"):
+                payload["audio_engine"] = "aivis"
+            return idx, self.call("create_question", **payload)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_submit, i, item) for i, item in enumerate(items)]
+            ordered: dict[int, dict[str, Any]] = {}
+            for fut in as_completed(futs):
+                try:
+                    idx, res = fut.result()
+                    ordered[idx] = res
+                except Exception as exc:
+                    errors.append({"error": str(exc)})
+            for i in sorted(ordered):
+                created.append(ordered[i])
+        return {"created": created, "errors": errors}
+
     def attach_audio(
         self,
         question_id: int,
@@ -174,6 +215,10 @@ class QBankClient:
     def create_exam(self, **kwargs: Any) -> dict[str, Any]:
         kwargs.setdefault("dry_run", True)
         return self.call("create_exam", **kwargs)
+
+    def precheck_qr_session(self, session_id: int) -> dict[str, Any]:
+        """Pre-flight QC toàn bộ câu hỏi của một phòng thi QR qua REST API ``/api/qr-sessions/{id}/precheck``."""
+        return mcp_server.api("GET", f"/api/qr-sessions/{int(session_id)}/precheck")
 
 
 def _strip_ruby_tags(text: str) -> str:
@@ -214,13 +259,20 @@ def _extract_unannotated_kanji(text: str) -> set[str]:
     return set(_RE_KANJI.findall(without_ruby))
 
 
-def audit_question_rules(question: dict[str, Any], allowed_kanji: set[str] | None = None) -> list[dict[str, str]]:
+def audit_question_rules(
+    question: dict[str, Any],
+    allowed_kanji: set[str] | None = None,
+    *,
+    require_ruby_sync: bool = False,
+    check_links: bool = False,
+) -> list[dict[str, str]]:
     """Kiểm tra nhanh các lỗi cứng JLPT trên 1 câu hỏi (không tốn token LLM).
 
     Trả về danh sách issue ``{"rule", "severity", "field", "message"}``.
     """
     issues: list[dict[str, str]] = []
     qtype = str(question.get("qtype") or "").upper()
+    task = str(question.get("task") or "").strip()
     options = question.get("options") or []
 
     text_fields: list[tuple[str, str]] = []
@@ -236,6 +288,14 @@ def audit_question_rules(question: dict[str, Any], allowed_kanji: set[str] | Non
     for fname, raw in text_fields:
         for msg in _check_ruby_syntax(raw):
             issues.append({"rule": "ruby_syntax", "severity": "error", "field": fname, "message": msg})
+
+        if _RE_MD_BOLD.search(raw):
+            issues.append({
+                "rule": "markdown_bold",
+                "severity": "error",
+                "field": fname,
+                "message": "Không dùng Markdown '**...**' (QBank chỉ hỗ trợ thẻ HTML '<u>...</u>')",
+            })
 
         plain = _strip_ruby_tags(raw)
         if _RE_JP_SPACE.search(plain):
@@ -274,6 +334,82 @@ def audit_question_rules(question: dict[str, Any], allowed_kanji: set[str] | Non
                     "message": f"Kanji ngoài scope chưa gắn furigana: {''.join(sorted(extra))}",
                 })
 
+    # Kiểm tra lộ ruby ở từ đang hỏi trong kanji-doc
+    if task == "kanji-doc":
+        content_raw = str(question.get("content") or "")
+        for m in _RE_UNDERLINE_OR_BRACKET.finditer(content_raw):
+            target_span = m.group(1) or m.group(2) or ""
+            if _RE_RUBY.search(target_span):
+                issues.append({
+                    "rule": "kanji_doc_leak",
+                    "severity": "error",
+                    "field": "content",
+                    "message": f"Lộ đáp án furigana trong từ đang hỏi của kanji-doc: {target_span}",
+                })
+
+    # Kiểm tra đồng bộ furigana cho N5/N4
+    if require_ruby_sync and task not in ("kanji-doc", "kanji-viet"):
+        content_raw = str(question.get("content") or "")
+        if _RE_RUBY.search(content_raw):
+            for fname, raw in text_fields:
+                if fname == "passage" or fname.startswith("option_"):
+                    if _extract_unannotated_kanji(raw):
+                        issues.append({
+                            "rule": "furigana_sync",
+                            "severity": "warning",
+                            "field": fname,
+                            "message": "content đã gắn furigana nhưng trường này vẫn còn Kanji chưa gắn {漢字|かな}",
+                        })
+
+    # Kiểm tra câu nghe thiếu vai dẫn [0] hoặc thiếu liên kết media/passage
+    if task.startswith("nghe-"):
+        transcript = str(question.get("transcript") or "").strip()
+        if transcript and "[0]" not in transcript:
+            issues.append({
+                "rule": "listening_roles",
+                "severity": "warning",
+                "field": "transcript",
+                "message": "Câu nghe thiếu vai dẫn '[0]' (ぎんが) trong transcript",
+            })
+        if check_links:
+            media = question.get("media") or []
+            p_media = question.get("passage_media") or []
+            has_audio = any((m or {}).get("kind") == "audio" for m in (list(media) + list(p_media)))
+            if not has_audio:
+                issues.append({
+                    "rule": "cross_check_links",
+                    "severity": "error",
+                    "field": "media",
+                    "message": "Câu nghe thiếu file âm thanh (media/passage_media)",
+                })
+            if not transcript:
+                issues.append({
+                    "rule": "cross_check_links",
+                    "severity": "warning",
+                    "field": "transcript",
+                    "message": "Câu nghe thiếu transcript để đối chiếu QC",
+                })
+
+    if check_links and (task.startswith("doc-") or task == "np-doanvan"):
+        has_passage = bool(str(question.get("passage") or "").strip()) or bool(question.get("passage_id"))
+        if not has_passage:
+            issues.append({
+                "rule": "cross_check_links",
+                "severity": "error",
+                "field": "passage",
+                "message": "Câu đọc hiểu thiếu đoạn văn (passage/passage_id)",
+            })
+
+    if task == "np-sapxep":
+        content_raw = str(question.get("content") or "")
+        if "★" not in content_raw:
+            issues.append({
+                "rule": "sapxep_missing_star",
+                "severity": "error",
+                "field": "content",
+                "message": "Câu sắp xếp (np-sapxep) phải có dấu '★'",
+            })
+
     if qtype == "DT":
         content = str(question.get("content") or "")
         blanks = _RE_BLANK.findall(content)
@@ -283,6 +419,24 @@ def audit_question_rules(question: dict[str, Any], allowed_kanji: set[str] | Non
                 "severity": "error",
                 "field": "content",
                 "message": f"Câu điền từ (DT) phải có đúng 1 cụm '___' (hiện có {len(blanks)})",
+            })
+
+    if qtype == "DS":
+        content = str(question.get("content") or "")
+        if "(Đ/S)" in content or "Đ/S" in content:
+            issues.append({
+                "rule": "ds_format",
+                "severity": "error",
+                "field": "content",
+                "message": "Câu Đúng/Sai (DS) không được dùng ký hiệu 'Đ/S', dùng 'O/Xを付けてください。'",
+            })
+        ans = str(question.get("answer") or "").strip().upper()
+        if not isinstance(options, list) or not options or len(ans) != len(options) or any(ch not in ("D", "S") for ch in ans):
+            issues.append({
+                "rule": "ds_format",
+                "severity": "error",
+                "field": "answer",
+                "message": "answer của câu DS phải là chuỗi 'D'/'S' có độ dài bằng số mệnh đề trong options",
             })
 
     if qtype == "TN":
@@ -310,24 +464,301 @@ def audit_question_rules(question: dict[str, Any], allowed_kanji: set[str] | Non
                     "message": "Có phương án bị trùng nội dung",
                 })
 
+            for idx, opt_text in enumerate(norm, 1):
+                if _RE_OPT_PREFIX.match(opt_text):
+                    issues.append({
+                        "rule": "option_prefix",
+                        "severity": "error",
+                        "field": f"option_{idx}",
+                        "message": f"Không tự ghi tiền tố 'A. '/'B. ' ở đầu phương án: {opt_text[:20]}",
+                    })
+                plain_opt = _strip_ruby_tags(opt_text)
+                if any(bad in plain_opt for bad in _POSITION_DEPENDENT_OPTS):
+                    issues.append({
+                        "rule": "position_dependent_option",
+                        "severity": "error",
+                        "field": f"option_{idx}",
+                        "message": f"Phương án phụ thuộc vị trí bị cấm: {plain_opt}",
+                    })
+
+            # Kiểm tra số lượng lựa chọn theo task
+            expected_counts: tuple[int, ...] | None = None
+            if task == "doc-tfng":
+                expected_counts = (3,)
+            elif task == "doc-tieude":
+                expected_counts = (5,)
+            elif task == "nghe-sokuji":
+                expected_counts = (3, 4)
+            elif task:
+                expected_counts = (4,)
+            if expected_counts and len(norm) not in expected_counts:
+                issues.append({
+                    "rule": "task_option_count",
+                    "severity": "error",
+                    "field": "options",
+                    "message": f"Dạng '{task}' yêu cầu {expected_counts} lựa chọn (hiện có {len(norm)})",
+                })
+
+            # Cảnh báo đáp án đúng dài bất thường (> 2x trung bình phương án nhiễu)
+            ans_letter = str(question.get("answer") or "").strip().upper()
+            if len(ans_letter) == 1 and "A" <= ans_letter <= "E":
+                ans_idx = ord(ans_letter) - ord("A")
+                if 0 <= ans_idx < len(norm):
+                    lens = [len(_strip_ruby_tags(x)) for x in norm]
+                    ans_len = lens[ans_idx]
+                    others = [l for i, l in enumerate(lens) if i != ans_idx]
+                    avg_other = sum(others) / len(others) if others else 0
+                    if avg_other > 0 and ans_len > 6 and ans_len > 2.0 * avg_other:
+                        issues.append({
+                            "rule": "answer_length_outlier",
+                            "severity": "warning",
+                            "field": "options",
+                            "message": f"Đáp án đúng ({ans_letter}) dài {ans_len} ký tự, gấp >2 lần trung bình phương án nhiễu ({avg_other:.1f})",
+                        })
+
     return issues
 
 
-def audit_bank(client: QBankClient, **filters: Any) -> dict[str, Any]:
-    """Quét toàn bộ câu hỏi khớp bộ lọc và chỉ trả về các câu có issue."""
+_KANJI_NUM_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_RE_FIRST_NUM = re.compile(r"(\d+(?:\.\d+)?)|([一二三四五六七八九十])")
+
+
+def _extract_leading_number(text: str) -> float | None:
+    plain = _strip_ruby_tags(str(text or "")).replace(",", "")
+    m = _RE_FIRST_NUM.search(plain)
+    if not m:
+        return None
+    if m.group(1):
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return float(_KANJI_NUM_MAP.get(m.group(2), 0))
+
+
+def _is_naturally_ordered_options(options: list[Any]) -> bool:
+    """Phát hiện phương án đang xếp theo thứ tự số/ngày/giờ/giá tiền tăng hoặc giảm dần."""
+    if not isinstance(options, list) or len(options) < 3:
+        return False
+    nums = [_extract_leading_number(str(o)) for o in options]
+    if any(x is None for x in nums):
+        return False
+    vals = [float(x) for x in nums if x is not None]
+    if len(set(vals)) < len(vals):
+        return False
+    is_asc = all(vals[i] < vals[i + 1] for i in range(len(vals) - 1))
+    is_desc = all(vals[i] > vals[i + 1] for i in range(len(vals) - 1))
+    return is_asc or is_desc
+
+
+def auto_fix_safe(
+    question: dict[str, Any],
+    *,
+    remove_jp_spaces: bool = True,
+) -> dict[str, Any]:
+    """Tự động sửa các lỗi cơ học 100% chắc chắn trên bản sao của câu hỏi.
+
+    Nếu câu hỏi gắn cờ ``allow_wakachigaki=True`` hoặc người gọi truyền
+    ``remove_jp_spaces=False`` (ví dụ câu N5 sơ cấp tách từ có chủ đích),
+    giữ nguyên khoảng trắng giữa các từ tiếng Nhật.
+    """
+    q = dict(question)
+    strip_spaces = remove_jp_spaces and not bool(q.get("allow_wakachigaki"))
+
+    def _clean_text(text: str) -> str:
+        text = re.sub(r"\*\*([^*]+)\*\*", r"<u>\1</u>", text)
+        if strip_spaces:
+            while _RE_JP_SPACE.search(text):
+                text = _RE_JP_SPACE.sub(r"\1\3", text)
+        return text
+
+    for fname in ("content", "passage", "transcript"):
+        if isinstance(q.get(fname), str):
+            val = _clean_text(q[fname])
+            if fname == "content" and q.get("task") == "np-sapxep":
+                val = re.sub(r"[＿_]{2,}\s*[＿_]{2,}\s*★\s*[＿_]{2,}", "＿＿＿ ＿＿＿ ★ ＿＿＿", val)
+            q[fname] = val
+
+    if isinstance(q.get("options"), list):
+        fixed_opts = []
+        for opt in q["options"]:
+            s = str(opt).strip()
+            s = _RE_OPT_PREFIX.sub("", s)
+            s = _clean_text(s)
+            fixed_opts.append(s)
+        q["options"] = fixed_opts
+
+    return q
+
+
+def _can_shuffle_tn(q: dict[str, Any]) -> bool:
+    if str(q.get("qtype") or "").upper() != "TN":
+        return False
+    if bool(q.get("lock_option_order")):
+        return False
+    task = str(q.get("task") or "").strip()
+    # Không đảo phương án của câu nghe (vì audio đọc 1-2-3-4 hoặc gắn tranh) và câu TFNG
+    if task in ("doc-tfng",) or task.startswith("nghe-"):
+        return False
+    opts = q.get("options") or []
+    ans = str(q.get("answer") or "").strip().upper()
+    if not (isinstance(opts, list) and 2 <= len(opts) <= 5 and len(ans) == 1 and 0 <= (ord(ans) - ord("A")) < len(opts)):
+        return False
+    # Không đảo nếu các phương án đang xếp theo thứ tự tự nhiên (số/ngày tháng/giờ/giá tiền tăng hoặc giảm dần)
+    if _is_naturally_ordered_options(opts):
+        return False
+    return True
+
+
+def shuffle_question_options(question: dict[str, Any], target_letter: str | None = None, rng: random.Random | None = None) -> dict[str, Any]:
+    """Đảo thứ tự ``options`` và cập nhật lại ``answer`` tương ứng cho câu TN."""
+    q = dict(question)
+    if not _can_shuffle_tn(q):
+        return q
+    opts = list(q["options"])
+    ans_idx = ord(str(q["answer"]).strip().upper()) - ord("A")
+    correct_text = opts[ans_idx]
+    others = [o for i, o in enumerate(opts) if i != ans_idx]
+    (rng or random).shuffle(others)
+
+    if target_letter:
+        t_idx = ord(target_letter.upper()) - ord("A")
+        t_idx = max(0, min(t_idx, len(opts) - 1))
+    else:
+        t_idx = (rng or random).randrange(len(opts))
+
+    new_opts = others[:t_idx] + [correct_text] + others[t_idx:]
+    q["options"] = new_opts
+    q["answer"] = chr(ord("A") + t_idx)
+    return q
+
+
+def balance_batch_answers(items: list[dict[str, Any]], *, seed: int = 42) -> list[dict[str, Any]]:
+    """Phân bổ đều vị trí đáp án đúng (A/B/C/D...) cho cả lô câu hỏi TN."""
+    rng = random.Random(seed)
+    out: list[dict[str, Any]] = []
+    counter = 0
+    for item in items:
+        if _can_shuffle_tn(item):
+            n = len(item["options"])
+            target = chr(ord("A") + (counter % n))
+            counter += 1
+            out.append(shuffle_question_options(item, target_letter=target, rng=rng))
+        else:
+            out.append(dict(item))
+    return out
+
+
+def _question_hash(q: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "content": q.get("content"),
+            "options": q.get("options"),
+            "answer": q.get("answer"),
+            "passage": q.get("passage"),
+            "transcript": q.get("transcript"),
+            "task": q.get("task"),
+            "qtype": q.get("qtype"),
+            "status": q.get("status"),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def audit_bank_delta(
+    client: QBankClient,
+    snapshot_path: str | Path,
+    *,
+    check_links: bool = True,
+    **filters: Any,
+) -> dict[str, Any]:
+    """Quét tăng dần (Delta Audit): bỏ qua câu ``da_duyet`` không đổi kể từ lần quét trước."""
+    snap_file = Path(snapshot_path)
+    old_snap: dict[str, dict[str, str]] = {}
+    if snap_file.is_file():
+        try:
+            old_snap = json.loads(snap_file.read_text(encoding="utf-8"))
+        except Exception:
+            old_snap = {}
+
+    new_snap: dict[str, dict[str, str]] = {}
     flagged: list[dict[str, Any]] = []
-    total_scanned = 0
+    scanned = 0
+    skipped = 0
+    audited = 0
+
     for q in client.iter_questions(**filters):
-        total_scanned += 1
-        issues = audit_question_rules(q)
+        scanned += 1
+        qid = str(q.get("id"))
+        h = _question_hash(q)
+        st = str(q.get("status") or "")
+        new_snap[qid] = {"hash": h, "status": st}
+
+        prev = old_snap.get(qid)
+        if st == "da_duyet" and prev and prev.get("hash") == h:
+            skipped += 1
+            continue
+
+        audited += 1
+        issues = audit_question_rules(q, check_links=check_links)
         if issues:
             flagged.append({
                 "id": q.get("id"),
                 "code": q.get("code"),
                 "qtype": q.get("qtype"),
-                "status": q.get("status"),
+                "status": st,
                 "issues": issues,
             })
+
+    snap_file.parent.mkdir(parents=True, exist_ok=True)
+    snap_file.write_text(json.dumps(new_snap, ensure_ascii=False), encoding="utf-8")
+    return {
+        "scanned": scanned,
+        "skipped_unchanged": skipped,
+        "audited": audited,
+        "flagged_count": len(flagged),
+        "flagged": flagged,
+    }
+
+
+def audit_bank(
+    client: QBankClient,
+    *,
+    only_score_below: int | None = None,
+    check_links: bool = False,
+    **filters: Any,
+) -> dict[str, Any]:
+    """Quét toàn bộ câu hỏi khớp bộ lọc; hỗ trợ lọc theo ``only_score_below`` (0-100)."""
+    from quality_score import score_question
+
+    flagged: list[dict[str, Any]] = []
+    total_scanned = 0
+    for q in client.iter_questions(**filters):
+        total_scanned += 1
+        if only_score_below is not None:
+            sc = score_question(q, check_links=check_links)
+            if sc["final_score"] < int(only_score_below):
+                flagged.append({
+                    "id": q.get("id"),
+                    "code": q.get("code"),
+                    "qtype": q.get("qtype"),
+                    "status": q.get("status"),
+                    "final_score": sc["final_score"],
+                    "grade": sc["grade"],
+                    "issues": sc["issues"],
+                })
+        else:
+            issues = audit_question_rules(q, check_links=check_links)
+            if issues:
+                flagged.append({
+                    "id": q.get("id"),
+                    "code": q.get("code"),
+                    "qtype": q.get("qtype"),
+                    "status": q.get("status"),
+                    "issues": issues,
+                })
     return {
         "scanned": total_scanned,
         "flagged_count": len(flagged),

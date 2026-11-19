@@ -16,6 +16,8 @@ import json
 import os
 import random
 import re
+import secrets
+import socket
 import sqlite3
 import shutil
 import subprocess
@@ -26,7 +28,7 @@ import unicodedata
 import webbrowser
 import zipfile
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote
@@ -306,8 +308,9 @@ TEXTTS_ENGINES = ("voicevox", "aivis", "edge")
 
 # ---------------------------------------------------------------- database
 def q(sql, args=(), fetch=False):
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(DB_PATH, timeout=15.0)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
         conn.execute("PRAGMA foreign_keys = ON")
         cur = conn.execute(sql, args)
         rows = [dict(r) for r in cur.fetchall()] if fetch else None
@@ -464,6 +467,7 @@ def init_storage():
     ensure_column("questions", "word_limit", "INTEGER NOT NULL DEFAULT 0")  # điền từ: số từ tối đa (0 = không giới hạn)
     ensure_column("courses", "exam_meta", "TEXT NOT NULL DEFAULT '{}'")
     ensure_column("textbooks", "code", "TEXT NOT NULL DEFAULT ''")
+    ensure_column("chapters", "scope", "TEXT NOT NULL DEFAULT '{}'")  # phạm vi từ vựng/ngữ pháp/Kanji/JLPT của chương
     ensure_column("questions", "code", "TEXT")
     ensure_column("questions", "passage", "TEXT NOT NULL DEFAULT ''")
     ensure_column("questions", "points", "REAL")  # điểm câu hỏi, không bắt buộc
@@ -489,6 +493,64 @@ def init_storage():
             deleted_at TEXT NOT NULL,
             code TEXT NOT NULL DEFAULT '',
             item TEXT NOT NULL)""")
+    q("""CREATE TABLE IF NOT EXISTS exam_sessions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            sections_json TEXT NOT NULL,
+            duration_min INTEGER NOT NULL DEFAULT 30,
+            allow_unlisted INTEGER NOT NULL DEFAULT 1,
+            shuffle INTEGER NOT NULL DEFAULT 1,
+            tunnel_url TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            show_result TEXT NOT NULL DEFAULT 'none',
+            strict_cheat INTEGER NOT NULL DEFAULT 1,
+            blur_grace_sec INTEGER NOT NULL DEFAULT 3,
+            created_at TEXT NOT NULL,
+            closed_at TEXT NOT NULL DEFAULT '')""")
+    ensure_column("exam_sessions", "show_result", "TEXT NOT NULL DEFAULT 'none'")
+    ensure_column("exam_sessions", "strict_cheat", "INTEGER NOT NULL DEFAULT 1")
+    ensure_column("exam_sessions", "blur_grace_sec", "INTEGER NOT NULL DEFAULT 3")
+    q("""CREATE TABLE IF NOT EXISTS session_roster(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL REFERENCES exam_sessions(id),
+            student_code TEXT NOT NULL,
+            student_name TEXT NOT NULL DEFAULT '',
+            UNIQUE(session_id, student_code))""")
+    q("""CREATE TABLE IF NOT EXISTS student_attempts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL REFERENCES exam_sessions(id),
+            student_code TEXT NOT NULL,
+            student_name TEXT NOT NULL DEFAULT '',
+            attempt_token TEXT NOT NULL,
+            questions_json TEXT NOT NULL,
+            answers_json TEXT NOT NULL DEFAULT '{}',
+            violation_count INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            submitted_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'doing',
+            raw_score REAL NOT NULL DEFAULT 0,
+            penalty_pct INTEGER NOT NULL DEFAULT 0,
+            final_score REAL NOT NULL DEFAULT 0,
+            max_score REAL NOT NULL DEFAULT 0,
+            telemetry_json TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(session_id, student_code))""")
+    try:
+        q("ALTER TABLE student_attempts ADD COLUMN telemetry_json TEXT NOT NULL DEFAULT '{}'")
+    except sqlite3.OperationalError:
+        pass
+    q("""CREATE TABLE IF NOT EXISTS violation_logs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id INTEGER NOT NULL REFERENCES student_attempts(id),
+            event_type TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL)""")
+    try:
+        q("PRAGMA journal_mode = WAL")
+        q("PRAGMA synchronous = NORMAL")
+    except sqlite3.OperationalError:
+        pass
     migrate_passages()
     q("CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_code ON questions(code)")
     for r in q("SELECT id FROM questions WHERE code IS NULL OR code=''", fetch=True):
@@ -586,6 +648,25 @@ def listening_segments(flat, repeat=1, answer_s=10, gap_ms=1500):
     def speech(text):
         return {"type": "speech", "text": text}
 
+    def _speech_text(text):
+        t = re.sub(r"\{([^{}|]+)\|([^{}]+)\}", r"\1{\2}", (text or "").strip())
+        return re.sub(r"[\u3000 ]+", "", t)
+
+    def _option_segs(item):
+        if item.get("task") not in ("nghe-hatsuwa", "nghe-sokuji"):
+            return []
+        if re.search(r"(^|\n)\s*\[?\d+\]?\s*(1番|１番|1[\.。、])", item.get("transcript") or ""):
+            return []
+        out = []
+        for idx, opt in enumerate(item.get("options") or [], 1):
+            clean = _speech_text(re.sub(r"^\s*#?\s*(?:[A-Da-d]\.\s*)?", "", opt or ""))
+            if clean:
+                out += [speech(f"{idx}。"), pause(400), speech(clean), pause(800)]
+        return out
+
+    def _speech_text(text):
+        return re.sub(r"\{([^{}|]+)\|([^{}]+)\}", r"\1{\2}", (text or "").strip())
+
     def pause(ms):
         return {"type": "pause", "ms": int(ms)}
 
@@ -613,13 +694,21 @@ def listening_segments(flat, repeat=1, answer_s=10, gap_ms=1500):
             for k, _, g in group:
                 q_audio = _audio_of(g.get("media"))
                 if q_audio:
-                    segs += [speech(f"{k}番{{ばん}}。"), pause(800)] + play(q_audio)
+                    q_text = _speech_text(g.get("content"))
+                    segs += [speech(f"{k}番{{ばん}}。"), pause(800)]
+                    if q_text:
+                        segs += [speech(q_text), pause(1000)]
+                    segs += play(q_audio) + _option_segs(g)
             segs.append(pause(answer_s * 1000 * len(group)))
             i += len(group)
             continue
         q_audio = _audio_of(it.get("media"))
         if q_audio:
-            segs += [speech(f"{n}番{{ばん}}。"), pause(800)] + play(q_audio) + [pause(answer_s * 1000)]
+            q_text = _speech_text(it.get("content"))
+            segs += [speech(f"{n}番{{ばん}}。"), pause(800)]
+            if q_text:
+                segs += [speech(q_text), pause(1000)]
+            segs += play(q_audio) + _option_segs(it) + [pause(answer_s * 1000)]
         i += 1
     return segs
 
@@ -641,9 +730,22 @@ def listening_track(code, flat, opts):
     if not segs:
         return None
     engine = opts.get("engine") if opts.get("engine") in TEXTTS_ENGINES else "voicevox"
+    level = opts.get("level") if opts.get("level") in ("N5", "N4", "N3", "N2", "N1") else None
+    if not level:
+        for _, _, it in flat:
+            lv = (it.get("tts") or {}).get("level") if isinstance(it.get("tts"), dict) else None
+            if lv in ("N5", "N4", "N3", "N2", "N1"):
+                level = lv
+                break
+            m = re.search(r"(?:NGHE|N)([1-5])", str(it.get("code") or "") + " " + str(it.get("chapter") or ""), re.I)
+            if m:
+                level = f"N{m.group(1)}"
+                break
     stem = f"qbank_de_{re.sub(r'[^\w-]', '_', code)}_{os.urandom(3).hex()}"
-    res = textts_call("/api/v1/assemble", {"filename": stem, "engine": engine, "segments": segs, "format": "mp3"},
-                      timeout=1800)
+    payload = {"filename": stem, "engine": engine, "segments": segs, "format": "mp3"}
+    if level:
+        payload["level"] = level
+    res = textts_call("/api/v1/assemble", payload, timeout=1800)
     url = (res.get("files") or {}).get("audio_url") if isinstance(res, dict) else None
     if not url:
         raise ValueError("textts không trả về file đề nghe")
@@ -829,12 +931,19 @@ def listening_item(r):
     it = row_to_api(r)
     own, shared = _audio_files(it["media"]), _audio_files(it["passage_media"])
     audio = own + shared
+    seen_files, all_media = set(), []
+    for m in (it["media"] or []) + (it["passage_media"] or []):
+        if m.get("file") not in seen_files:
+            seen_files.add(m.get("file"))
+            all_media.append(m)
     opts, opt_imgs = [], []
     for o in it["options"]:
-        f = option_image(o, it["media"])
+        f = option_image(o, all_media)
         opts.append("" if f else o)  # phương án ảnh: để chữ trống, ảnh gửi riêng
         opt_imgs.append(f or None)
-    images = [{"file": m["file"], "name": m["name"]} for m in it["media"] if m["kind"] == "image"]
+    used_opt = set(filter(None, opt_imgs))
+    images = [{"file": m["file"], "name": m["name"]} for m in all_media
+              if m.get("kind") == "image" and m.get("file") not in used_opt]
     return {"id": it["id"], "code": it["code"], "qtype": it["qtype"], "content": it["content"],
             "options": opts, "option_images": opt_imgs, "images": images,
             "answer": it["answer"], "solution": it["solution"],
@@ -843,18 +952,49 @@ def listening_item(r):
             "translation": it.get("translation") or ""}
 
 
+_LEVEL_ORDER = {"N5": 0, "N4": 1, "N3": 2, "N2": 3, "N1": 4, "Khác": 5}
+
+
+def _infer_listening_level(row, media):
+    """Suy ra cấp độ JLPT (N5..N1) từ tên giáo trình/chương/học phần hoặc metadata tts."""
+    for field in (row["textbook"], row["chapter_title"], row["chapter_code"], row["course"]):
+        m = re.search(r"\bN([1-5])\b", field or "", re.IGNORECASE)
+        if m:
+            return f"N{m.group(1)}"
+    for item in media or []:
+        lv = str((item.get("tts") or {}).get("level") or "").strip().upper()
+        if lv in ("N1", "N2", "N3", "N4", "N5"):
+            return lv
+    text_all = f"{row['textbook']} {row['course']}".lower()
+    if re.search(r"(minna\s+no\s+nihongo\s*[12]\b|tiếng\s*nhật\s*[12]\b)", text_all):
+        return "N5"
+    if re.search(r"(minna\s+no\s+nihongo\s*[34]\b|tiếng\s*nhật\s*[34]\b)", text_all):
+        return "N4"
+    if re.search(r"tiếng\s*nhật\s*5\b", text_all):
+        return "N3"
+    return "Khác"
+
+
 def listening_sets():
     """Các chương có ít nhất một câu có file nghe (của câu hoặc của đoạn văn); bài thiếu audio bị ẩn."""
     sets = {}
     for r in q(QUESTION_SQL + " ORDER BY t.name, ch.code, qs.id", fetch=True):
-        if not _audio_files(json.loads(r["media"] or "[]")) and not _audio_files(passage_media(r["passage_id"])):
+        own_media = json.loads(r["media"] or "[]")
+        shared_media = passage_media(r["passage_id"])
+        if not _audio_files(own_media) and not _audio_files(shared_media):
             continue
-        s = sets.setdefault(r["chapter_id"], {"chapter_id": r["chapter_id"], "chapter": r["chapter_label"],
-                                              "chapter_code": r["chapter_code"], "chapter_title": r["chapter_title"],
-                                              "textbook_id": r["textbook_id"], "textbook": r["textbook"],
-                                              "course_id": r["course_id"], "course": r["course"], "count": 0})
+        s = sets.get(r["chapter_id"])
+        if s is None:
+            level = _infer_listening_level(r, own_media + shared_media)
+            s = sets[r["chapter_id"]] = {
+                "chapter_id": r["chapter_id"], "chapter": r["chapter_label"],
+                "chapter_code": r["chapter_code"], "chapter_title": r["chapter_title"],
+                "textbook_id": r["textbook_id"], "textbook": r["textbook"],
+                "course_id": r["course_id"], "course": r["course"],
+                "level": level, "count": 0,
+            }
         s["count"] += 1
-    return list(sets.values())
+    return sorted(sets.values(), key=lambda x: (_LEVEL_ORDER.get(x["level"], 9), x["textbook"].lower(), x["chapter_code"]))
 
 
 def listening_set(chapter_id):
@@ -881,9 +1021,11 @@ def get_tree():
     for t in textbooks:
         t["course_ids"] = links.get(t["id"], [])
         t["course_id"] = t["course_ids"][0] if t["course_ids"] else 0  # học phần đại diện (id nhỏ nhất)
-    chapters = q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title,
+    chapters = q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
                     (SELECT COUNT(*) FROM questions qs WHERE qs.chapter_id = ch.id) AS count
                     FROM chapters ch ORDER BY ch.code""", fetch=True)
+    for ch in chapters:
+        ch["scope"] = _parse_scope(ch.get("scope"))
     return {"courses": courses, "textbooks": textbooks, "chapters": chapters}
 
 
@@ -1713,7 +1855,7 @@ def shuffle_question(item, rng, letter_counts=None, tries=20):
     """Xáo phương án TN; phương án có dấu # giữ nguyên vị trí. Trả về (item, thứ tự mới).
     letter_counts: số lần mỗi chữ cái đã làm đáp án trong mã đề này. Nếu có, thử nhiều hoán vị
     và chọn hoán vị mà đáp án rơi vào chữ đang được dùng ít nhất, để tránh lệch A/B/C/D."""
-    if item["qtype"] != "TN":
+    if item["qtype"] != "TN" or str(item.get("task") or "").startswith("nghe-"):
         return item, None
     opts = item["options"]
     correct = LETTERS.index(item["answer"])
@@ -1736,6 +1878,13 @@ def shuffle_question(item, rng, letter_counts=None, tries=20):
         letter_counts[new_answer] = letter_counts.get(new_answer, 0) + 1
     new_opts = [opts[i].lstrip("#").strip() for i in order]
     return dict(item, options=new_opts, answer=new_answer), order
+
+
+def _section_shuffle(s):
+    """Chỉ trong đề nghe: khóa cứng thứ tự câu và đáp án khi bật lock_listening (mặc định bật)."""
+    if s.get("listening") and s.get("lock_listening", True):
+        return False
+    return bool(s.get("shuffle", True))
 
 
 def make_variant(base, shuffle, rng):
@@ -3014,6 +3163,170 @@ def check_passage(chapter_id, text, confirmed=False):
                           f"Nếu là cùng một đoạn, hãy chọn đoạn đó ở danh sách; nếu vẫn muốn tạo đoạn mới, xác nhận lại.")
 
 
+def _parse_scope(raw):
+    """Đọc JSON phạm vi kiến thức của chương về cấu trúc chuẩn."""
+    base = {"jlpt_level": "", "grammar_points": [], "vocab_whitelist": [],
+            "kanji_list": [], "forbidden_patterns": [], "notes": ""}
+    if not raw:
+        return base
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except (ValueError, TypeError):
+        return base
+    if not isinstance(data, dict):
+        return base
+    out = dict(base)
+    out["jlpt_level"] = str(data.get("jlpt_level") or "").strip().upper()
+    for k in ("grammar_points", "vocab_whitelist", "kanji_list", "forbidden_patterns"):
+        val = data.get(k) or []
+        if isinstance(val, str):
+            val = [x.strip() for x in re.split(r"[\n,;，、]+", val) if x.strip()]
+        out[k] = [str(x).strip() for x in val if str(x).strip()]
+    out["notes"] = str(data.get("notes") or "").strip()
+    return out
+
+
+def _clean_scope(data):
+    """Chuẩn hóa scope từ request thành chuỗi JSON lưu DB."""
+    if not isinstance(data, dict):
+        raise ValueError("Phạm vi chương phải là đối tượng JSON")
+    parsed = _parse_scope(data)
+    if parsed["jlpt_level"] and parsed["jlpt_level"] not in ("N5", "N4", "N3", "N2", "N1"):
+        raise ValueError("jlpt_level phải là N5, N4, N3, N2 hoặc N1")
+    return json.dumps(parsed, ensure_ascii=False)
+
+
+_COMMON_NAME_KANJI = set("田中山田木村佐藤鈴木小川高橋渡部伊藤")
+
+
+def _extract_unannotated_kanji(text):
+    """Lấy tập chữ Kanji không nằm trong cặp furigana {漢字|かな}."""
+    stripped = re.sub(r"\{([^{}|]+)\|([^{}]+)\}", "", text or "")
+    return set(re.findall(r"[\u4e00-\u9faf\u3400-\u4dbf]", stripped))
+
+
+def _cumulative_scope(chapter_id):
+    """Gom Kanji và từ vựng lũy tiến từ đầu giáo trình đến chương hiện tại (theo thứ tự code)."""
+    row = q("SELECT textbook_id, code FROM chapters WHERE id=?", (int(chapter_id),), fetch=True)
+    if not row:
+        return {"kanji_list": [], "vocab_whitelist": []}
+    tb_id, cur_code = row[0]["textbook_id"], row[0]["code"]
+    prevs = q("SELECT code, scope FROM chapters WHERE textbook_id=? AND code<=? ORDER BY code",
+              (tb_id, cur_code), fetch=True)
+    kanjis, vocabs, seen_k, seen_v = [], [], set(), set()
+    for r in prevs:
+        sc = _parse_scope(r.get("scope"))
+        for item in sc.get("kanji_list") or []:
+            for ch in re.findall(r"[\u4e00-\u9faf\u3400-\u4dbf]", item):
+                if ch not in seen_k:
+                    seen_k.add(ch); kanjis.append(ch)
+        for v in sc.get("vocab_whitelist") or []:
+            if v not in seen_v:
+                seen_v.add(v); vocabs.append(v)
+    return {"kanji_list": kanjis, "vocab_whitelist": vocabs}
+
+
+def get_chapter_context(chapter_id, sample_limit=5):
+    """Trả về thông tin chương, phạm vi kiến thức (scope), phạm vi lũy tiến và tối đa sample_limit câu đã duyệt mẫu."""
+    rows = q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
+                t.name AS textbook_name, t.code AS textbook_code
+                FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id
+                WHERE ch.id=?""", (int(chapter_id),), fetch=True)
+    if not rows:
+        raise ValueError(f"Không tìm thấy chương id={chapter_id}")
+    ch = rows[0]
+    ch["scope"] = _parse_scope(ch.get("scope"))
+    cum = _cumulative_scope(chapter_id)
+    limit = min(max(int(sample_limit or 5), 0), 20)
+    samples = []
+    if limit > 0:
+        qrows = q(QUESTION_SQL + " WHERE qs.chapter_id=? AND qs.status='da_duyet' ORDER BY qs.id DESC LIMIT ?",
+                  (int(chapter_id), limit), fetch=True)
+        for r in qrows:
+            samples.append({
+                "code": r["code"], "qtype": r["qtype"], "task": r.get("task") or "",
+                "bloom": r["bloom"], "content": r["content"],
+                "options": json.loads(r["options"] or "[]"), "answer": r["answer"],
+            })
+    return {"chapter": ch, "cumulative_scope": cum, "samples": samples}
+
+
+_FORBIDDEN_LINGUISTIC_TERMS = (
+    "主語", "目的語", "修飾語", "修飾", "品詞", "活用形", "機能語", "終助詞",
+    "敬体", "常体", "受け手", "話し手", "媒介", "反対語", "同義語",
+    "違いは何ですか", "文法の誤り", "文法的に正しい", "文法的に誤っている",
+    "説明しなさい", "なぜですか",
+)
+_AMBIGUOUS_PRONOUNS = ("筆者", "話し手", "その人", "この人", "あの人", "彼女")
+_N5_OVERLEVEL_HINTS = ("いらっしゃる", "おっしゃる", "まいる", "いたす", "ざるをえない", "ことになっている")
+
+
+def validate_question_rules(item, scope=None, cumulative=None):
+    """Kiểm định quy chuẩn JLPT (GEMINI.md) + định dạng kỹ thuật + Kanji lũy tiến.
+    violations: lỗi nghiêm trọng (AI cần sửa ngay trước khi lưu); warnings: cảnh báo cần lưu ý."""
+    violations, warnings = [], []
+    qtype = str(item.get("qtype") or "TN").upper()
+    content = str(item.get("content") or "")
+    passage = str(item.get("passage") or "")
+    raw_opts = item.get("options") or []
+    if isinstance(raw_opts, str):
+        try:
+            raw_opts = json.loads(raw_opts) or []
+        except ValueError:
+            raw_opts = []
+    opts = [str(o).strip() for o in raw_opts]
+    full_text = "\n".join([passage, content] + opts)
+
+    for term in _FORBIDDEN_LINGUISTIC_TERMS:
+        if term in full_text:
+            violations.append(f"Vi phạm GEMINI.md: chứa thuật ngữ/dạng hỏi ngôn ngữ học cấm '{term}'.")
+
+    jlpt = (scope or {}).get("jlpt_level", "")
+    for pron in _AMBIGUOUS_PRONOUNS:
+        if pron in full_text:
+            msg = f"Cảnh báo GEMINI.md: tránh đại từ mơ hồ '{pron}', nên dùng tên riêng (田中さん, 山田さん...)."
+            (violations if jlpt == "N5" else warnings).append(msg)
+    if re.search(r"(?<![私公])私(?![立学])", full_text):
+        warnings.append("Lưu ý GEMINI.md: cân nhắc thay '私' bằng tên riêng cụ thể (田中さん, 山田さん...) để tránh mơ hồ.")
+
+    if jlpt == "N5":
+        for pat in _N5_OVERLEVEL_HINTS:
+            if pat in full_text:
+                warnings.append(f"Cảnh báo vượt chuẩn N5: phát hiện biểu thức '{pat}'.")
+
+    for forb in (scope or {}).get("forbidden_patterns") or []:
+        if forb and forb in full_text:
+            violations.append(f"Vượt phạm vi chương: chứa mẫu/từ chưa học '{forb}'.")
+
+    cum_kanji = set((cumulative or {}).get("kanji_list") or [])
+    if cum_kanji:
+        used_k = _extract_unannotated_kanji(full_text) - cum_kanji - _COMMON_NAME_KANJI
+        if used_k:
+            sample_k = "".join(sorted(used_k)[:10])
+            warnings.append(f"Kanji vượt bài chưa gắn furigana: '{sample_k}' chưa có trong danh sách Kanji đến chương này.")
+
+    # Kiểm tra cân đối ngoặc furigana {漢|かな}
+    if content.count("{") != content.count("}") or re.search(r"\{\s*\|", content) or re.search(r"\|\s*\}", content):
+        violations.append("Lỗi cú pháp furigana {漢字|かな}: dấu ngoặc không cân đối hoặc rỗng.")
+
+    # Kiểm tra ô trống câu Điền từ (DT)
+    if qtype == "DT":
+        if "____" in content or "＿＿" in content:
+            violations.append("Lỗi định dạng DT: ô trống phải dùng đúng 3 gạch dưới ASCII '___'.")
+        elif content.count("___") != 1:
+            warnings.append("Lưu ý định dạng DT: nên có duy nhất 1 ô trống '___' trong câu hỏi.")
+
+    # Kiểm tra phương án Trắc nghiệm (TN)
+    if qtype == "TN" and opts:
+        non_empty = [o for o in opts if o]
+        if len(non_empty) != len(opts):
+            violations.append("Lỗi phương án TN: có phương án bị để trống.")
+        elif len(set(non_empty)) != len(non_empty):
+            violations.append("Lỗi phương án TN: có phương án bị trùng nhau.")
+
+    return {"violations": violations, "warnings": warnings}
+
+
 def check_candidates(items, threshold=SIMILAR_THRESHOLD, limit=3):
     """Kiểm trùng hàng loạt trước khi tạo câu: mỗi câu dự định (chapter_id, qtype, content, options) được đối chiếu với
     ngân hàng (trùng y hệt theo dup_key; gần giống >= threshold, cùng dạng) và với các câu khác trong cùng lô.
@@ -3068,8 +3381,967 @@ def check_candidates(items, threshold=SIMILAR_THRESHOLD, limit=3):
                     and (cands[j]["key"] == k or ratio_of(k, cands[j]["key"]) >= threshold)]
         same_ch = any(e["same_chapter"] for e in exact)
         status = "trùng" if same_ch else ("trùng chương khác" if exact else ("gần giống" if similar or in_batch else "mới"))
-        out.append({"index": i, "status": status, "exact": exact[:limit], "similar": similar[:limit], "in_batch": in_batch[:limit]})
+        ch_scope, cum_scope = None, None
+        if c["chapter_id"]:
+            srow = q("SELECT scope FROM chapters WHERE id=?", (c["chapter_id"],), fetch=True)
+            if srow:
+                ch_scope = _parse_scope(srow[0].get("scope"))
+                cum_scope = _cumulative_scope(c["chapter_id"])
+        lint = validate_question_rules(items[i], ch_scope, cum_scope)
+        out.append({"index": i, "status": status, "exact": exact[:limit], "similar": similar[:limit],
+                    "in_batch": in_batch[:limit], "violations": lint["violations"], "warnings": lint["warnings"]})
     return out
+
+
+# ---------------------------------------------------------------- QR Web Exam & Anti-cheat
+_QR_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_QR_LOCK = threading.Lock()
+
+
+def get_lan_ip():
+    """Lấy địa chỉ IPv4 LAN của máy chủ để sinh mã QR cho sinh viên cùng mạng."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def qr_gen_session_code():
+    """Sinh mã phòng thi 6 ký tự dễ đọc, không trùng trong DB."""
+    for _ in range(30):
+        code = "".join(secrets.choice(_QR_CODE_CHARS) for _ in range(6))
+        if not q("SELECT id FROM exam_sessions WHERE code=?", (code,), fetch=True):
+            return code
+    return secrets.token_hex(4).upper()
+
+
+def qr_penalty_pct(violation_count):
+    """Mức trừ điểm theo số lần thoát cửa sổ / vi phạm: 1=0%, 2=20%, 3=50%, >=4=100% (0 điểm)."""
+    v = int(violation_count or 0)
+    if v <= 1:
+        return 0
+    if v == 2:
+        return 20
+    if v == 3:
+        return 50
+    return 100
+
+
+def _norm_dt(val):
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(val or "")).strip()).lower()
+
+
+def _norm_ds(val):
+    s = unicodedata.normalize("NFKC", str(val or "")).strip().upper()
+    if s in ("Đ", "D", "TRUE", "T", "1"):
+        return "Đ"
+    if s in ("S", "FALSE", "F", "0"):
+        return "S"
+    return s
+
+
+def qr_build_student_exam(sections_json, shuffle=True, seed=None):
+    """Sinh bộ câu hỏi riêng cho một sinh viên từ cấu hình các phần của phiên thi."""
+    sections = json.loads(sections_json) if isinstance(sections_json, str) else sections_json
+    rng = random.Random(seed)
+    usage = usage_map()
+    counts = usage_counts()
+    taken = set()
+    flat = []
+    idx = 0
+    for s in sections:
+        if not section_has_content(s):
+            continue
+        base = build_section(s, usage, taken, rng=rng, counts=counts)
+        items = make_variant(base, _section_shuffle(s) if shuffle else False, rng)
+        stitle = str(s.get("title") or "").strip()
+        for it in items:
+            idx += 1
+            flat.append({
+                "q_index": idx,
+                "section_title": stitle,
+                "id": it["id"],
+                "code": it.get("code", ""),
+                "qtype": it.get("qtype", "TN"),
+                "task": it.get("task", ""),
+                "content": it.get("content", ""),
+                "passage": it.get("passage", ""),
+                "options": it.get("options", []),
+                "answer": it.get("answer", ""),
+                "media": it.get("media", []),
+                "points": float(it["points"]) if it.get("points") is not None else 1.0,
+                "word_limit": int(it.get("word_limit") or 0),
+            })
+    if not flat:
+        raise ValueError("Cấu hình đề chưa có câu hỏi nào")
+    return flat
+
+
+def qr_sanitize_questions(questions):
+    """Loại bỏ đáp án đúng trước khi gửi đề về trình duyệt sinh viên."""
+    out = []
+    for it in questions:
+        c = dict(it)
+        c.pop("answer", None)
+        out.append(c)
+    return out
+
+
+def qr_grade_attempt(questions, answers):
+    """Chấm điểm tự động bài làm của sinh viên; trả về (raw_score, max_score, per_question_correct)."""
+    raw, max_s = 0.0, 0.0
+    per_q = {}
+    for it in questions:
+        qi = str(it["q_index"])
+        pts = float(it.get("points") or 1.0)
+        qtype = it.get("qtype", "TN")
+        ans_given = answers.get(qi, "")
+        correct_ans = it.get("answer", "")
+        is_ok = False
+        if qtype == "TN":
+            is_ok = bool(ans_given) and str(ans_given).strip().upper() == str(correct_ans).strip().upper()
+        elif qtype == "DS":
+            n_sub = max(1, len(it.get("options") or []))
+            g_str = "".join(_norm_ds(ch) for ch in str(ans_given or ""))
+            c_str = "".join(_norm_ds(ch) for ch in str(correct_ans or ""))
+            is_ok = len(g_str) == n_sub and g_str == c_str
+        elif qtype == "DT":
+            accepted = [_norm_dt(x) for x in re.split(r"\s*[|/]\s*", str(correct_ans)) if x.strip()]
+            is_ok = bool(ans_given) and _norm_dt(ans_given) in accepted
+        if qtype != "TL":
+            max_s += pts
+            if is_ok:
+                raw += pts
+        per_q[it["id"]] = is_ok
+    return round(raw, 2), round(max_s, 2), per_q
+
+
+def qr_finalize_attempt(attempt_row, status_override=None, strict_cheat=True):
+    """Chấm điểm và chốt trạng thái nộp bài cho một attempt (an toàn khi gọi lặp lại)."""
+    questions = json.loads(attempt_row["questions_json"])
+    answers = json.loads(attempt_row["answers_json"] or "{}")
+    raw_score, max_score, _ = qr_grade_attempt(questions, answers)
+    vcount = int(attempt_row["violation_count"] or 0)
+    if strict_cheat:
+        pen = 100 if status_override == "locked_cheat" or vcount >= 4 else qr_penalty_pct(vcount)
+        final_status = status_override or ("locked_cheat" if vcount >= 4 else "submitted")
+    else:
+        pen = 0
+        final_status = status_override if status_override and status_override != "locked_cheat" else "submitted"
+    final_score = round(raw_score * (100 - pen) / 100.0, 2)
+    now = datetime.now().isoformat(timespec="seconds")
+    q("""UPDATE student_attempts
+         SET status=?, submitted_at=CASE WHEN submitted_at='' THEN ? ELSE submitted_at END,
+             raw_score=?, penalty_pct=?, final_score=?, max_score=?
+         WHERE id=?""",
+      (final_status, now, raw_score, pen, final_score, max_score, attempt_row["id"]))
+    return {"status": final_status, "raw_score": raw_score, "penalty_pct": pen,
+            "final_score": final_score, "max_score": max_score}
+
+
+def _parse_roster_input(body):
+    """Đọc danh sách SV từ body.rows ([{student_code, student_name}]) hoặc body.text (CSV/tab/dòng)."""
+    rows = []
+    if isinstance(body.get("rows"), list):
+        for r in body["rows"]:
+            sc = str(r.get("student_code") or "").strip().upper()
+            sn = str(r.get("student_name") or "").strip()
+            if sc:
+                rows.append((sc, sn))
+    elif body.get("text"):
+        for line in str(body["text"]).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = re.split(r"[\t,;]+", line, maxsplit=1)
+            sc = parts[0].strip().upper()
+            sn = parts[1].strip() if len(parts) > 1 else ""
+            if sc and sc.lower() not in ("mssv", "ma sv", "mã sv", "student_code", "id"):
+                rows.append((sc, sn))
+    return rows
+
+
+def _qr_sections_from_quick(quick):
+    """Tạo sections chuẩn từ lựa chọn nhanh (1 phần dict hoặc danh sách nhiều phần)."""
+    parts = quick if isinstance(quick, list) else [quick]
+    if not parts:
+        raise ValueError("Chưa có phần câu hỏi nào")
+    sections = []
+    used_counts = {}  # (chapter_id, bloom) -> số câu đã phân bổ ở các phần trước
+    for idx, part in enumerate(parts, 1):
+        n_req = max(1, min(100, int(part.get("num_questions") or 10)))
+        qtype = str(part.get("qtype") or "").strip().upper()
+        tasks = [str(x) for x in (part.get("tasks") or []) if x is not None]
+        stitle = str(part.get("title") or "").strip() or (f"Phần {idx}" if len(parts) > 1 else "Bài thi trắc nghiệm")
+        ch_ids = [int(x) for x in (part.get("chapter_ids") or []) if str(x).isdigit()]
+        if not ch_ids:
+            tb_id = int(part.get("textbook_id") or 0)
+            co_id = int(part.get("course_id") or 0)
+            if tb_id:
+                ch_ids = [r["id"] for r in q("SELECT id FROM chapters WHERE textbook_id=? ORDER BY id", (tb_id,), True)]
+            elif co_id:
+                ch_ids = [r["id"] for r in q(
+                    "SELECT ch.id FROM chapters ch JOIN course_textbooks ct ON ct.textbook_id=ch.textbook_id WHERE ct.course_id=? ORDER BY ch.id",
+                    (co_id,), True)]
+        if not ch_ids:
+            raise ValueError(f"{stitle}: chưa chọn chương/bài nào để lấy câu hỏi")
+        ph = ",".join("?" * len(ch_ids))
+        sql = f"SELECT chapter_id, bloom, COUNT(*) AS cnt FROM questions WHERE chapter_id IN ({ph}) AND status='da_duyet' AND passage_id IS NULL"
+        args = list(ch_ids)
+        if qtype:
+            sql += " AND qtype=?"
+            args.append(qtype)
+        tsql, targs = task_sql(tasks)
+        sql += tsql
+        args += targs
+        sql += " GROUP BY chapter_id, bloom"
+        avail = q(sql, args, True)
+        tkey = tuple(sorted(tasks))
+        pool_cells = []
+        for r in avail:
+            uk = (r["chapter_id"], r["bloom"], qtype, tkey)
+            left = r["cnt"] - used_counts.get(uk, 0)
+            if left > 0:
+                pool_cells.append([r["chapter_id"], r["bloom"], left])
+        total_avail = sum(c[2] for c in pool_cells)
+        if total_avail < n_req:
+            raise ValueError(f"{stitle}: chỉ còn {total_avail} câu đã duyệt phù hợp (cần {n_req} câu)")
+        rem = n_req
+        matrix_map = {}
+        random.shuffle(pool_cells)
+        while rem > 0:
+            progressed = False
+            for cell in pool_cells:
+                if rem <= 0:
+                    break
+                if cell[2] > 0:
+                    k = (cell[0], cell[1])
+                    uk = (cell[0], cell[1], qtype, tkey)
+                    matrix_map[k] = matrix_map.get(k, 0) + 1
+                    used_counts[uk] = used_counts.get(uk, 0) + 1
+                    cell[2] -= 1
+                    rem -= 1
+                    progressed = True
+            if not progressed:
+                break
+        matrix = [{"chapter_id": ch_i, "bloom": bl_i, "n": cnt} for (ch_i, bl_i), cnt in matrix_map.items()]
+        sections.append({"title": stitle, "qtype": qtype, "tasks": tasks, "shuffle": True, "matrix": matrix, "passages": []})
+    return sections
+
+
+def qr_create_session(body):
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ValueError("Nhập tên phòng thi")
+    sections = body.get("sections")
+    cfg_name = ""
+    if not sections and body.get("quick"):
+        sections = _qr_sections_from_quick(body["quick"])
+    elif not sections and body.get("config_id"):
+        cfg = q("SELECT name, config FROM exam_configs WHERE id=?", (int(body["config_id"]),), fetch=True)
+        if not cfg:
+            raise ValueError("Không tìm thấy cấu hình đề đã lưu")
+        cfg_name = cfg[0]["name"]
+        parsed = json.loads(cfg[0]["config"])
+        sections = parsed.get("sections") if isinstance(parsed, dict) else parsed
+    if not sections or not any(section_has_content(s) for s in sections):
+        hint = f"Cấu hình '{cfg_name}' " if cfg_name else "Cấu hình đề "
+        raise ValueError(f"{hint}chưa chọn số câu hỏi cho phần nào. Thầy có thể dùng chế độ 'Chọn nhanh theo Học phần/Chương'!")
+    # kiểm tra trước xem ngân hàng có đủ câu cho ma trận không
+    preview_exam(sections)
+    duration_min = max(1, min(240, int(body.get("duration_min") or 30)))
+    allow_unlisted = 1 if body.get("allow_unlisted", True) else 0
+    shuffle = 1 if body.get("shuffle", True) else 0
+    tunnel_url = str(body.get("tunnel_url") or "").strip().rstrip("/")
+    show_result = str(body.get("show_result") or "none").strip().lower()
+    if show_result not in ("none", "score", "detail"):
+        show_result = "none"
+    strict_cheat = 1 if body.get("strict_cheat", True) else 0
+    blur_grace_sec = max(0, min(30, int(body.get("blur_grace_sec") if body.get("blur_grace_sec") is not None else 3)))
+    init_status = "waiting" if body.get("use_lobby") else "open"
+    code = qr_gen_session_code()
+    now = datetime.now().isoformat(timespec="seconds")
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        cur = conn.execute(
+            """INSERT INTO exam_sessions(code, title, sections_json, duration_min, allow_unlisted,
+               shuffle, tunnel_url, status, show_result, strict_cheat, blur_grace_sec, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (code, title, json.dumps(sections, ensure_ascii=False), duration_min,
+             allow_unlisted, shuffle, tunnel_url, init_status, show_result, strict_cheat, blur_grace_sec, now),
+        )
+        sid = cur.lastrowid
+        roster_rows = _parse_roster_input(body)
+        if roster_rows:
+            conn.executemany(
+                "INSERT OR IGNORE INTO session_roster(session_id, student_code, student_name) VALUES(?,?,?)",
+                [(sid, sc, sn) for sc, sn in roster_rows],
+            )
+        conn.commit()
+    return {"id": sid, "code": code, "title": title}
+
+
+def qr_list_sessions():
+    rows = q("SELECT * FROM exam_sessions ORDER BY id DESC", fetch=True)
+    lan_ip = get_lan_ip()
+    out = []
+    for r in rows:
+        sid = r["id"]
+        rcnt = q("SELECT COUNT(*) AS n FROM session_roster WHERE session_id=?", (sid,), True)[0]["n"]
+        att = q("SELECT status, COUNT(*) AS n FROM student_attempts WHERE session_id=? GROUP BY status", (sid,), True)
+        counts = {a["status"]: a["n"] for a in att}
+        base_url = r["tunnel_url"] or f"http://{lan_ip}:{PORT}"
+        out.append({
+            "id": sid, "code": r["code"], "title": r["title"],
+            "duration_min": r["duration_min"], "allow_unlisted": bool(r["allow_unlisted"]),
+            "shuffle": bool(r["shuffle"]), "tunnel_url": r["tunnel_url"],
+            "status": r["status"], "show_result": r.get("show_result", "none"), "created_at": r["created_at"],
+            "roster_count": rcnt,
+            "waiting_count": counts.get("waiting", 0),
+            "doing_count": counts.get("doing", 0),
+            "submitted_count": counts.get("submitted", 0) + counts.get("locked_cheat", 0),
+            "join_url": f"{base_url}/thi/{r['code']}",
+            "lan_url": f"http://{lan_ip}:{PORT}/thi/{r['code']}",
+        })
+    return {"lan_ip": lan_ip, "port": PORT, "sessions": out}
+
+
+def qr_get_session_detail(session_id):
+    rows = q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), fetch=True)
+    if not rows:
+        raise ValueError("Không tìm thấy phòng thi")
+    s = rows[0]
+    lan_ip = get_lan_ip()
+    base_url = s["tunnel_url"] or f"http://{lan_ip}:{PORT}"
+    roster = {r["student_code"]: r["student_name"]
+              for r in q("SELECT student_code, student_name FROM session_roster WHERE session_id=?", (s["id"],), True)}
+    attempts = q("SELECT * FROM student_attempts WHERE session_id=? ORDER BY id", (s["id"],), True)
+    att_map = {a["student_code"]: a for a in attempts}
+    all_codes = list(roster.keys()) + [a["student_code"] for a in attempts if a["student_code"] not in roster]
+    students = []
+    now_dt = datetime.now()
+    submitted_scores = []
+    q_stats = {}
+    for sc in all_codes:
+        a = att_map.get(sc)
+        if a and a["status"] == "doing":
+            try:
+                if datetime.fromisoformat(a["expires_at"]) <= now_dt:
+                    qr_finalize_attempt(a, strict_cheat=bool(s.get("strict_cheat", 1)))
+                    a = q("SELECT * FROM student_attempts WHERE id=?", (a["id"],), True)[0]
+            except ValueError:
+                pass
+        if a and a["status"] in ("submitted", "locked_cheat"):
+            submitted_scores.append(float(a["final_score"] or 0))
+            try:
+                qs_list = json.loads(a["questions_json"] or "[]")
+                ans_dict = json.loads(a["answers_json"] or "{}")
+                _, _, per_q = qr_grade_attempt(qs_list, ans_dict)
+                for it in qs_list:
+                    if it.get("qtype") == "TL":
+                        continue
+                    qid = it["id"]
+                    st_q = q_stats.setdefault(qid, {
+                        "id": qid, "code": it.get("code", ""), "content": it.get("content", ""),
+                        "answer": it.get("answer", ""), "ok": 0, "total": 0
+                    })
+                    st_q["total"] += 1
+                    if per_q.get(qid):
+                        st_q["ok"] += 1
+            except Exception:
+                pass
+        logs = []
+        if a:
+            logs = q("SELECT event_type, detail, created_at FROM violation_logs WHERE attempt_id=? ORDER BY id DESC LIMIT 10",
+                     (a["id"],), True)
+        students.append({
+            "attempt_id": a["id"] if a else 0,
+            "student_code": sc,
+            "student_name": (a["student_name"] if a and a["student_name"] else roster.get(sc, "")),
+            "in_roster": sc in roster,
+            "status": a["status"] if a else "not_joined",
+            "violation_count": a["violation_count"] if a else 0,
+            "raw_score": a["raw_score"] if a else 0,
+            "penalty_pct": a["penalty_pct"] if a else 0,
+            "final_score": a["final_score"] if a else 0,
+            "max_score": a["max_score"] if a else 0,
+            "started_at": a["started_at"] if a else "",
+            "expires_at": a["expires_at"] if a else "",
+            "submitted_at": a["submitted_at"] if a else "",
+            "logs": logs,
+        })
+    hardest = []
+    for item in q_stats.values():
+        if item["total"] > 0:
+            rate = round(item["ok"] * 100.0 / item["total"], 1)
+            hardest.append({
+                "code": item["code"], "content": item["content"], "answer": item["answer"],
+                "ok": item["ok"], "total": item["total"], "rate_pct": rate
+            })
+    hardest.sort(key=lambda x: (x["rate_pct"], -x["total"]))
+    summary = {
+        "submitted_total": len(submitted_scores),
+        "avg_score": round(sum(submitted_scores) / len(submitted_scores), 2) if submitted_scores else 0,
+        "max_achieved": max(submitted_scores) if submitted_scores else 0,
+        "min_achieved": min(submitted_scores) if submitted_scores else 0,
+        "hardest_questions": hardest[:10],
+    }
+    return {
+        "session": {
+            "id": s["id"], "code": s["code"], "title": s["title"],
+            "duration_min": s["duration_min"], "allow_unlisted": bool(s["allow_unlisted"]),
+            "shuffle": bool(s["shuffle"]), "tunnel_url": s["tunnel_url"],
+            "status": s["status"], "show_result": s.get("show_result", "none"), "created_at": s["created_at"],
+            "join_url": f"{base_url}/thi/{s['code']}",
+            "lan_url": f"http://{lan_ip}:{PORT}/thi/{s['code']}",
+        },
+        "students": students,
+        "summary": summary,
+    }
+
+
+def qr_import_roster(session_id, body):
+    s = q("SELECT id FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    if not s:
+        raise ValueError("Không tìm thấy phòng thi")
+    rows = _parse_roster_input(body)
+    if not rows:
+        raise ValueError("Danh sách sinh viên trống hoặc sai định dạng (mỗi dòng: MSSV, Họ tên)")
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.executemany(
+            """INSERT INTO session_roster(session_id, student_code, student_name) VALUES(?,?,?)
+               ON CONFLICT(session_id, student_code) DO UPDATE SET student_name=
+               CASE WHEN excluded.student_name<>'' THEN excluded.student_name ELSE session_roster.student_name END""",
+            [(int(session_id), sc, sn) for sc, sn in rows],
+        )
+        conn.commit()
+    return {"ok": True, "added": len(rows)}
+
+
+def qr_update_session(session_id, body):
+    s = q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    if not s:
+        raise ValueError("Không tìm thấy phòng thi")
+    if "tunnel_url" in body:
+        turl = str(body.get("tunnel_url") or "").strip().rstrip("/")
+        q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (turl, int(session_id)))
+    if "status" in body:
+        st = body["status"] if body["status"] in ("waiting", "open", "closed") else "open"
+        now = datetime.now().isoformat(timespec="seconds") if st == "closed" else ""
+        q("UPDATE exam_sessions SET status=?, closed_at=? WHERE id=?", (st, now, int(session_id)))
+    return {"ok": True}
+
+
+def qr_attempt_action(session_id, body):
+    sid = int(session_id)
+    st_code = str(body.get("student_code") or "").strip().upper()
+    action = str(body.get("action") or "").strip()
+    if not st_code:
+        raise ValueError("Thiếu MSSV")
+    with _QR_LOCK:
+        rows = q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?", (sid, st_code), True)
+        if not rows:
+            raise ValueError("Sinh viên chưa check-in vào phòng thi")
+        att = rows[0]
+        if action == "reset_viol":
+            new_status = "doing" if att["status"] == "locked_cheat" else att["status"]
+            exp_str = att["expires_at"]
+            if new_status == "doing" and exp_str:
+                try:
+                    if datetime.fromisoformat(exp_str) <= datetime.now():
+                        exp_str = (datetime.now() + timedelta(minutes=5)).isoformat(timespec="seconds")
+                except ValueError:
+                    pass
+            q("""UPDATE student_attempts
+                 SET violation_count=0, penalty_pct=0, status=?, expires_at=?,
+                     submitted_at=CASE WHEN ?='doing' THEN '' ELSE submitted_at END
+                 WHERE id=?""",
+              (new_status, exp_str, new_status, att["id"]))
+            if new_status == "doing":
+                q("UPDATE student_attempts SET raw_score=0, final_score=0 WHERE id=?", (att["id"],))
+            return {"ok": True}
+        if action == "add_time":
+            if att["status"] != "doing":
+                raise ValueError("Chỉ cộng thêm giờ cho sinh viên đang làm bài")
+            mins = max(1, min(60, int(body.get("minutes") or 5)))
+            base_dt = max(datetime.now(), datetime.fromisoformat(att["expires_at"]))
+            new_exp = (base_dt + timedelta(minutes=mins)).isoformat(timespec="seconds")
+            q("UPDATE student_attempts SET expires_at=? WHERE id=?", (new_exp, att["id"]))
+            return {"ok": True, "expires_at": new_exp}
+        raise ValueError("Thao tác không hợp lệ")
+
+
+def qr_force_submit_all(session_id):
+    sid = int(session_id)
+    with _QR_LOCK:
+        srows = q("SELECT strict_cheat FROM exam_sessions WHERE id=?", (sid,), True)
+        strict = bool(srows[0].get("strict_cheat", 1)) if srows else True
+        atts = q("SELECT * FROM student_attempts WHERE session_id=? AND status='doing'", (sid,), True)
+        for a in atts:
+            qr_finalize_attempt(a, strict_cheat=strict)
+        now = datetime.now().isoformat(timespec="seconds")
+        q("UPDATE exam_sessions SET status='closed', closed_at=? WHERE id=?", (now, sid))
+    return {"ok": True, "submitted_count": len(atts)}
+
+
+def qr_export_session(session_id, fmt="csv"):
+    detail = qr_get_session_detail(session_id)
+    s = detail["session"]
+    headers = ["MSSV", "Họ tên", "Trạng thái", "Số lần vi phạm", "Phạt (%)",
+               "Điểm gốc", "Điểm sau phạt", "Điểm tối đa", "Bắt đầu", "Nộp bài"]
+    st_label = {"not_joined": "Chưa vào", "doing": "Đang làm", "submitted": "Đã nộp", "locked_cheat": "Khóa (Gian lận)"}
+    rows = []
+    for st in detail["students"]:
+        rows.append([
+            st["student_code"], st["student_name"], st_label.get(st["status"], st["status"]),
+            st["violation_count"], st["penalty_pct"], st["raw_score"],
+            st["final_score"], st["max_score"], st["started_at"], st["submitted_at"],
+        ])
+    if fmt == "xlsx":
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "BangDiem"
+        ws.append([f"Phòng thi: {s['title']} ({s['code']})"])
+        ws.append(headers)
+        for r in rows:
+            ws.append(r)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue(), f"bang_diem_{s['code']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(headers)
+    w.writerows(rows)
+    return buf.getvalue().encode("utf-8-sig"), f"bang_diem_{s['code']}.csv", "text/csv; charset=utf-8"
+
+
+def qr_record_session_stats(session_id):
+    s = q("SELECT code FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    if not s:
+        raise ValueError("Không tìm thấy phòng thi")
+    atts = q("SELECT questions_json, answers_json FROM student_attempts WHERE session_id=? AND status IN ('submitted','locked_cheat')",
+             (int(session_id),), True)
+    if not atts:
+        raise ValueError("Chưa có bài nộp nào để thống kê")
+    totals = {}
+    for a in atts:
+        qs = json.loads(a["questions_json"])
+        ans = json.loads(a["answers_json"] or "{}")
+        _, _, per_q = qr_grade_attempt(qs, ans)
+        for it in qs:
+            if it.get("qtype") == "TL" or not it.get("code"):
+                continue
+            c = it["code"]
+            totals.setdefault(c, [0, 0])
+            totals[c][1] += 1
+            if per_q.get(it["id"]):
+                totals[c][0] += 1
+    rows = [(c, round(ok * 100.0 / tot, 1)) for c, (ok, tot) in totals.items() if tot > 0]
+    res = record_results(f"QR-{s[0]['code']}", rows)
+    try:
+        from assessment_analytics import AssessmentAnalytics
+
+        ap_db = os.path.join(DATA_DIR, "data", "assessment_platform.db")
+        res["assessment_calibration"] = AssessmentAnalytics(ap_db).ingest_qr_session(
+            int(session_id), qbank_db_path=DB_PATH
+        )
+    except Exception as exc:
+        res["assessment_calibration_error"] = str(exc)
+    return res
+
+
+def qr_delete_session(session_id):
+    sid = int(session_id)
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.execute("DELETE FROM violation_logs WHERE attempt_id IN (SELECT id FROM student_attempts WHERE session_id=?)", (sid,))
+        conn.execute("DELETE FROM student_attempts WHERE session_id=?", (sid,))
+        conn.execute("DELETE FROM session_roster WHERE session_id=?", (sid,))
+        conn.execute("DELETE FROM exam_sessions WHERE id=?", (sid,))
+        conn.commit()
+    return {"ok": True}
+
+
+def qr_student_session_info(code):
+    rows = q("SELECT code, title, duration_min, allow_unlisted, status, strict_cheat, blur_grace_sec FROM exam_sessions WHERE code=?",
+             (str(code).strip().upper(),), True)
+    if not rows:
+        raise ValueError("Mã phòng thi không tồn tại")
+    return rows[0]
+
+
+def _qr_get_attempt(session_code, token):
+    s = q("SELECT * FROM exam_sessions WHERE code=?", (str(session_code).strip().upper(),), True)
+    if not s:
+        raise ValueError("Mã phòng thi không tồn tại")
+    rows = q("SELECT * FROM student_attempts WHERE session_id=? AND attempt_token=?",
+             (s[0]["id"], str(token or "")), True)
+    if not rows:
+        raise PermissionError("Phiên làm bài đã hết hạn hoặc đã đăng nhập ở thiết bị khác")
+    return s[0], rows[0]
+
+
+def _qr_result_payload(att_row, show_result):
+    mode = str(show_result or "none").lower()
+    if mode not in ("score", "detail"):
+        return {}
+    out = {
+        "show_result": mode,
+        "raw_score": att_row["raw_score"],
+        "penalty_pct": att_row["penalty_pct"],
+        "final_score": att_row["final_score"],
+        "max_score": att_row["max_score"],
+    }
+    if mode == "detail":
+        questions = json.loads(att_row["questions_json"])
+        answers = json.loads(att_row["answers_json"] or "{}")
+        _, _, per_q = qr_grade_attempt(questions, answers)
+        out["review"] = [
+            {
+                "q_index": it["q_index"],
+                "content": it.get("content", ""),
+                "your_answer": answers.get(str(it["q_index"]), ""),
+                "correct_answer": it.get("answer", ""),
+                "is_correct": bool(per_q.get(it["id"])),
+            }
+            for it in questions
+        ]
+    return out
+
+
+def _norm_student_code_from_name(name):
+    """Tạo mã định danh chuẩn hóa (không dấu, viết hoa) từ họ tên sinh viên."""
+    s = unicodedata.normalize("NFKD", str(name or "").replace("đ", "d").replace("Đ", "D"))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"\s+", " ", s).strip().upper()
+    return s[:40]
+
+
+def qr_student_checkin(body):
+    scode = str(body.get("session_code") or "").strip().upper()
+    st_code = str(body.get("student_code") or "").strip().upper()
+    st_name = re.sub(r"\s+", " ", str(body.get("student_name") or "").strip())
+    if not st_code and st_name:
+        st_code = _norm_student_code_from_name(st_name)
+    if not scode or not st_code:
+        raise ValueError("Vui lòng nhập đầy đủ mã phòng và Họ tên")
+    with _QR_LOCK:
+        srows = q("SELECT * FROM exam_sessions WHERE code=?", (scode,), True)
+        if not srows:
+            raise ValueError("Mã phòng thi không tồn tại")
+        sess = srows[0]
+        if sess["status"] == "closed":
+            raise ValueError("Phòng thi đã đóng")
+        existing = q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?",
+                     (sess["id"], st_code), True)
+        if sess["status"] == "waiting":
+            roster = q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
+                       (sess["id"], st_code), True)
+            if roster:
+                st_name = roster[0]["student_name"] or st_name
+            elif not sess["allow_unlisted"]:
+                raise ValueError("MSSV của bạn không có trong danh sách phòng thi này")
+            elif not st_name and not existing:
+                raise ValueError("Vui lòng nhập Họ và tên để vào phòng chờ")
+            if not existing:
+                token = secrets.token_urlsafe(24)
+                q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
+                     questions_json, answers_json, violation_count, started_at, expires_at, status)
+                     VALUES(?,?,?,?,'[]','{}',0,'','','waiting')""",
+                  (sess["id"], st_code, st_name, token))
+            else:
+                st_name = existing[0]["student_name"] or st_name
+            return {"waiting": True, "submitted": False, "session_code": scode,
+                    "title": sess["title"], "student_code": st_code, "student_name": st_name}
+        now = datetime.now()
+        if existing:
+            att = existing[0]
+            if att["status"] == "waiting":
+                questions = qr_build_student_exam(sess["sections_json"], shuffle=bool(sess["shuffle"]))
+                token = secrets.token_urlsafe(24)
+                exp = now + timedelta(minutes=int(sess["duration_min"]))
+                q("""UPDATE student_attempts
+                     SET attempt_token=?, questions_json=?, started_at=?, expires_at=?, status='doing'
+                     WHERE id=?""",
+                  (token, json.dumps(questions, ensure_ascii=False),
+                   now.isoformat(timespec="seconds"), exp.isoformat(timespec="seconds"), att["id"]))
+                return {
+                    "waiting": False,
+                    "submitted": False,
+                    "attempt_token": token,
+                    "session_code": scode,
+                    "title": sess["title"],
+                    "student_code": st_code,
+                    "student_name": att["student_name"],
+                    "questions": qr_sanitize_questions(questions),
+                    "answers": {},
+                    "violation_count": 0,
+                    "remaining_sec": int(sess["duration_min"]) * 60,
+                    "blur_grace_sec": int(sess.get("blur_grace_sec") if sess.get("blur_grace_sec") is not None else 3),
+                }
+            if att["status"] in ("submitted", "locked_cheat"):
+                res = {"submitted": True, "student_code": st_code, "student_name": att["student_name"],
+                       "title": sess["title"]}
+                res.update(_qr_result_payload(att, sess.get("show_result", "none")))
+                return res
+            exp = datetime.fromisoformat(att["expires_at"])
+            if exp <= now:
+                qr_finalize_attempt(att)
+                att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+                res = {"submitted": True, "student_code": st_code, "student_name": att["student_name"],
+                       "title": sess["title"]}
+                res.update(_qr_result_payload(att, sess.get("show_result", "none")))
+                return res
+            new_token = secrets.token_urlsafe(24)
+            q("UPDATE student_attempts SET attempt_token=? WHERE id=?", (new_token, att["id"]))
+            questions = json.loads(att["questions_json"])
+            return {
+                "submitted": False,
+                "attempt_token": new_token,
+                "session_code": scode,
+                "title": sess["title"],
+                "student_code": st_code,
+                "student_name": att["student_name"],
+                "questions": qr_sanitize_questions(questions),
+                "answers": json.loads(att["answers_json"] or "{}"),
+                "violation_count": att["violation_count"],
+                "remaining_sec": max(1, int((exp - now).total_seconds())),
+                "blur_grace_sec": int(sess.get("blur_grace_sec") if sess.get("blur_grace_sec") is not None else 3),
+            }
+        roster = q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
+                   (sess["id"], st_code), True)
+        if roster:
+            st_name = roster[0]["student_name"] or st_name
+        elif not sess["allow_unlisted"]:
+            raise ValueError("MSSV của bạn không có trong danh sách phòng thi này")
+        elif not st_name:
+            raise ValueError("Vui lòng nhập Họ và tên để check-in")
+        questions = qr_build_student_exam(sess["sections_json"], shuffle=bool(sess["shuffle"]))
+        token = secrets.token_urlsafe(24)
+        exp = now + timedelta(minutes=int(sess["duration_min"]))
+        q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
+             questions_json, answers_json, violation_count, started_at, expires_at, status)
+             VALUES(?,?,?,?,?,'{}',0,?,?,'doing')""",
+          (sess["id"], st_code, st_name, token, json.dumps(questions, ensure_ascii=False),
+           now.isoformat(timespec="seconds"), exp.isoformat(timespec="seconds")))
+        return {
+            "submitted": False,
+            "attempt_token": token,
+            "session_code": scode,
+            "title": sess["title"],
+            "student_code": st_code,
+            "student_name": st_name,
+            "questions": qr_sanitize_questions(questions),
+            "answers": {},
+            "violation_count": 0,
+            "remaining_sec": int(sess["duration_min"]) * 60,
+            "blur_grace_sec": int(sess.get("blur_grace_sec") if sess.get("blur_grace_sec") is not None else 3),
+        }
+
+
+def qr_student_answer(body):
+    with _QR_LOCK:
+        _, att = _qr_get_attempt(body.get("session_code"), body.get("attempt_token"))
+        if att["status"] != "doing":
+            return {"ok": True, "submitted": True, "remaining_sec": 0}
+        now = datetime.now()
+        exp = datetime.fromisoformat(att["expires_at"])
+        if exp <= now:
+            qr_finalize_attempt(att)
+            return {"ok": True, "submitted": True, "remaining_sec": 0}
+        ans = json.loads(att["answers_json"] or "{}")
+        batch = body.get("answers")
+        if isinstance(batch, dict):
+            for k, v in batch.items():
+                if str(k).strip():
+                    ans[str(k)] = str(v or "")
+        elif isinstance(batch, list):
+            for item in batch:
+                if isinstance(item, dict) and str(item.get("q_index") or "").strip():
+                    ans[str(item["q_index"])] = str(item.get("value") or "")
+        else:
+            qi = str(body.get("q_index") or "")
+            val = str(body.get("value") or "")
+            if qi:
+                ans[qi] = val
+        q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
+        rem = max(0, int((exp - now).total_seconds()))
+        return {"ok": True, "submitted": False, "remaining_sec": rem}
+
+
+def qr_student_violation(body):
+    with _QR_LOCK:
+        sess, att = _qr_get_attempt(body.get("session_code"), body.get("attempt_token"))
+        if att["status"] != "doing":
+            return {"violation_count": att["violation_count"], "penalty_pct": att["penalty_pct"], "locked": True}
+        ev = str(body.get("event_type") or "window_blur")[:40]
+        detail = str(body.get("detail") or "")[:200]
+        now = datetime.now().isoformat(timespec="seconds")
+        new_v = int(att["violation_count"] or 0) + 1
+        q("INSERT INTO violation_logs(attempt_id, event_type, detail, created_at) VALUES(?,?,?,?)",
+          (att["id"], ev, detail, now))
+        q("UPDATE student_attempts SET violation_count=? WHERE id=?", (new_v, att["id"]))
+        strict = bool(sess.get("strict_cheat", 1))
+        pen = qr_penalty_pct(new_v) if strict else 0
+        locked = strict and new_v >= 4
+        if locked:
+            att_updated = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+            qr_finalize_attempt(att_updated, status_override="locked_cheat", strict_cheat=True)
+        return {"violation_count": new_v, "penalty_pct": pen, "locked": locked, "strict_cheat": strict}
+
+
+def qr_student_submit(body):
+    with _QR_LOCK:
+        sess, att = _qr_get_attempt(body.get("session_code"), body.get("attempt_token"))
+        if att["status"] == "doing":
+            batch = body.get("answers")
+            if isinstance(batch, dict) and batch:
+                ans = json.loads(att["answers_json"] or "{}")
+                for k, v in batch.items():
+                    if str(k).strip():
+                        ans[str(k)] = str(v or "")
+                q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
+                att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+            tele = body.get("telemetry")
+            if isinstance(tele, dict):
+                try:
+                    q("UPDATE student_attempts SET telemetry_json=? WHERE id=?", (json.dumps(tele, ensure_ascii=False), att["id"]))
+                except sqlite3.OperationalError:
+                    pass
+            qr_finalize_attempt(att, strict_cheat=bool(sess.get("strict_cheat", 1)))
+            att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+        res = {"ok": True, "submitted": True}
+        res.update(_qr_result_payload(att, sess.get("show_result", "none")))
+        return res
+
+
+# --- Cloudflare Quick Tunnel tự động (1 nút bấm cho giáo viên)
+_TUNNEL_STATE = {"proc": None, "url": "", "error": ""}
+_TUNNEL_LOCK = threading.Lock()
+_CF_WIN_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+_CF_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.I)
+
+
+def find_cloudflared():
+    """Tìm file thực thi cloudflared trong thư mục data hoặc PATH hệ thống."""
+    local = os.path.join(DATA_DIR, "data", "cloudflared.exe" if sys.platform == "win32" else "cloudflared")
+    if os.path.isfile(local):
+        return local
+    return shutil.which("cloudflared") or ""
+
+
+def ensure_cloudflared():
+    """Tải cloudflared.exe chính thức (chỉ lần đầu) nếu máy giáo viên chưa có."""
+    exe = find_cloudflared()
+    if exe:
+        return exe
+    if sys.platform != "win32":
+        raise ValueError("Chưa cài cloudflared trên hệ thống")
+    dest = os.path.join(DATA_DIR, "data", "cloudflared.exe")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    try:
+        req = urlreq.Request(_CF_WIN_URL, headers={"User-Agent": "QBank/2.0"})
+        with urlreq.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        os.replace(tmp, dest)
+    except Exception as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise ValueError(f"Không tải được cloudflared: {e}")
+    return dest
+
+
+def qr_tunnel_status():
+    p = _TUNNEL_STATE.get("proc")
+    running = p is not None and p.poll() is None
+    if not running and p is not None:
+        _TUNNEL_STATE["proc"] = None
+        _TUNNEL_STATE["url"] = ""
+    return {
+        "running": running,
+        "url": _TUNNEL_STATE["url"] if running else "",
+        "installed": bool(find_cloudflared()),
+        "error": _TUNNEL_STATE["error"],
+    }
+
+
+def qr_tunnel_start(session_id=None):
+    with _TUNNEL_LOCK:
+        st = qr_tunnel_status()
+        if st["running"] and st["url"]:
+            if session_id:
+                q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (st["url"], int(session_id)))
+            return st
+        exe = ensure_cloudflared()
+        _TUNNEL_STATE["url"] = ""
+        _TUNNEL_STATE["error"] = ""
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(
+            [exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", creationflags=flags,
+        )
+        _TUNNEL_STATE["proc"] = proc
+
+        def _reader():
+            try:
+                for line in proc.stdout:
+                    m = _CF_URL_RE.search(line)
+                    if m and not _TUNNEL_STATE["url"]:
+                        _TUNNEL_STATE["url"] = m.group(0).rstrip("/")
+            except Exception:
+                pass
+
+        threading.Thread(target=_reader, daemon=True).start()
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            if _TUNNEL_STATE["url"]:
+                break
+            if proc.poll() is not None:
+                _TUNNEL_STATE["error"] = "Cloudflared đã thoát bất ngờ"
+                _TUNNEL_STATE["proc"] = None
+                raise ValueError(_TUNNEL_STATE["error"])
+            time.sleep(0.25)
+        if not _TUNNEL_STATE["url"]:
+            qr_tunnel_stop()
+            raise ValueError("Hết thời gian chờ link Tunnel (kiểm tra kết nối Internet)")
+        if session_id:
+            q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (_TUNNEL_STATE["url"], int(session_id)))
+        return qr_tunnel_status()
+
+
+def qr_tunnel_stop(session_id=None):
+    p = _TUNNEL_STATE.get("proc")
+    if p is not None:
+        try:
+            p.terminate()
+            p.wait(timeout=3)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    _TUNNEL_STATE["proc"] = None
+    _TUNNEL_STATE["url"] = ""
+    if session_id:
+        q("UPDATE exam_sessions SET tunnel_url='' WHERE id=?", (int(session_id),))
+    return {"running": False, "url": "", "installed": bool(find_cloudflared()), "error": ""}
+
+
+import atexit
+atexit.register(qr_tunnel_stop)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3097,11 +4369,28 @@ class Handler(BaseHTTPRequestHandler):
     def _json_body(self):
         return json.loads(self._raw() or b"{}")
 
-    def _guard(self, fn, write=False):
+    def _is_localhost(self):
+        ip = (self.client_address[0] or "").split("%")[0]
+        if ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return False
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        return host in ("", "127.0.0.1", "localhost")
+
+    def _guard(self, fn, write=False, public_test=False):
         try:
+            if not public_test and not self._is_localhost():
+                return self._json(403, {"error": "Chỉ cho phép truy cập trang quản trị từ máy chủ QBank"})
             if write:
-                self._local_only()
+                if public_test:
+                    origin = self.headers.get("Origin")
+                    host = self.headers.get("Host", "")
+                    if origin and host and urlparse(origin).netloc != host:
+                        raise ValueError("Yêu cầu từ trang khác đã bị chặn")
+                else:
+                    self._local_only()
             fn()
+        except PermissionError as e:
+            self._json(401, {"error": str(e), "kicked": True})
         except NeedConfirm as e:
             self._json(409, {"error": str(e), "confirm": True})
         except ValueError as e:
@@ -3128,7 +4417,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._fix_path()
-        mm = re.fullmatch(r"/media/([^/]+)", urlparse(self.path).path)
+        p = urlparse(self.path).path
+        mm = re.fullmatch(r"/media/([^/]+)", p)
         if mm:  # file đính kèm: chỉ phục vụ tên đúng định dạng trong thư mục media
             if not MEDIA_NAME.fullmatch(mm.group(1)) or not os.path.isfile(os.path.join(MEDIA_DIR, mm.group(1))):
                 return self._json(404, {"error": "không tìm thấy file"})
@@ -3149,11 +4439,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(206, data[start:end + 1], ctype,
                                   {"Content-Range": f"bytes {start}-{end}/{size}", "Accept-Ranges": "bytes"})
             return self._send(200, data, ctype, {"Accept-Ranges": "bytes"})
-        self._guard(self._get)
+        pub = p == "/thi" or p.startswith("/thi/") or p.startswith("/api/test/")
+        self._guard(self._get, public_test=pub)
 
     def do_POST(self):
         self._fix_path()
-        self._guard(self._post, write=True)
+        p = urlparse(self.path).path
+        self._guard(self._post, write=True, public_test=p.startswith("/api/test/"))
 
     def do_PUT(self):
         self._fix_path()
@@ -3174,6 +4466,31 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/luyen-nghe":  # trang luyện nghe cho lớp học (chiếu lên máy chiếu)
             with open(os.path.join(STATIC, "luyen-nghe.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
+        if p == "/qr-test":  # trang quản trị phòng thi QR (chỉ localhost)
+            with open(os.path.join(STATIC, "qr-test.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if p == "/thi" or re.fullmatch(r"/thi/[A-Za-z0-9]+", p):  # trang sinh viên làm bài qua QR
+            with open(os.path.join(STATIC, "thi.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        ts = re.fullmatch(r"/api/test/session/([A-Za-z0-9]+)", p)
+        if ts:
+            return self._json(200, qr_student_session_info(ts.group(1)))
+        if p == "/api/qr-sessions":
+            return self._json(200, qr_list_sessions())
+        if p == "/api/qr-tunnel/status":
+            return self._json(200, qr_tunnel_status())
+        qd = re.fullmatch(r"/api/qr-sessions/(\d+)", p)
+        if qd:
+            return self._json(200, qr_get_session_detail(int(qd.group(1))))
+        qpre = re.fullmatch(r"/api/qr-sessions/(\d+)/precheck", p)
+        if qpre:
+            from quality_score import precheck_qr_session
+
+            return self._json(200, precheck_qr_session(int(qpre.group(1)), qbank_db_path=DB_PATH))
+        qe = re.fullmatch(r"/api/qr-sessions/(\d+)/export", p)
+        if qe:
+            data, fname, ctype = qr_export_session(int(qe.group(1)), arg("fmt") or "csv")
+            return self._send(200, data, ctype, {"Content-Disposition": f'attachment; filename="{fname}"'})
         if p == "/api/listening/sets":
             return self._json(200, listening_sets())
         ls = re.fullmatch(r"/api/listening/sets/(\d+)", p)
@@ -3239,8 +4556,25 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._json(200, {"ok": False, "url": TEXTTS_URL, "error": str(e)})
         if p == "/api/tasks":  # danh mục dạng bài kèm số câu (mọi trạng thái) và số câu đã duyệt
+            ch_ids = [int(x) for x in arg("chapter_ids").split(",") if x.strip().isdigit()]
+            tb_id = int(arg("textbook_id") or 0)
+            qt = arg("qtype").upper()
+            conds, args = [], []
+            if ch_ids:
+                conds.append(f"chapter_id IN ({','.join('?' * len(ch_ids))})")
+                args += ch_ids
+            elif tb_id:
+                conds.append("chapter_id IN (SELECT id FROM chapters WHERE textbook_id=?)")
+                args.append(tb_id)
+            if qt:
+                conds.append("qtype=?")
+                args.append(qt)
+            if ch_ids or tb_id or qt:
+                conds.append("passage_id IS NULL")
+            where = ("WHERE " + " AND ".join(conds)) if conds else ""
             counts = {r["task"]: (r["n"], r["ok"]) for r in q(
-                "SELECT task, COUNT(*) AS n, SUM(status='da_duyet') AS ok FROM questions GROUP BY task", fetch=True)}
+                f"SELECT task, COUNT(*) AS n, SUM(status='da_duyet') AS ok FROM questions {where} GROUP BY task",
+                args, fetch=True)}
             items = [dict(t, count=counts.get(t["code"], (0, 0))[0], approved=counts.get(t["code"], (0, 0))[1] or 0)
                      for t in task_catalog()]
             return self._json(200, {"skills": SKILLS, "tasks": items, "unclassified": counts.get("", (0, 0))[0]})
@@ -3254,6 +4588,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, list_trash())
         if p == "/api/tree":
             return self._json(200, get_tree())
+        mc_ctx = re.fullmatch(r"/api/chapters/(\d+)/context", p)
+        if mc_ctx:
+            lim = int(arg("limit") or 5)
+            return self._json(200, get_chapter_context(int(mc_ctx.group(1)), lim))
         if p == "/api/similar":  # cặp câu gần giống (>= 90%), để rà soát
             return self._json(200, similar_pairs())
         if p == "/api/duplicates":  # các nhóm câu có nội dung giống nhau (để rà soát)
@@ -3342,6 +4680,37 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "version": version})
             threading.Timer(1.0, lambda: os._exit(0)).start()  # tắt bản cũ để bản mới nhận cổng
             return
+        if p == "/api/test/checkin":
+            return self._json(200, qr_student_checkin(self._json_body()))
+        if p == "/api/test/answer":
+            return self._json(200, qr_student_answer(self._json_body()))
+        if p == "/api/test/violation":
+            return self._json(200, qr_student_violation(self._json_body()))
+        if p == "/api/test/submit":
+            return self._json(200, qr_student_submit(self._json_body()))
+        if p == "/api/qr-sessions":
+            return self._json(201, qr_create_session(self._json_body()))
+        if p == "/api/qr-tunnel/start":
+            b = self._json_body()
+            return self._json(200, qr_tunnel_start(b.get("session_id")))
+        if p == "/api/qr-tunnel/stop":
+            b = self._json_body()
+            return self._json(200, qr_tunnel_stop(b.get("session_id")))
+        qr_rost = re.fullmatch(r"/api/qr-sessions/(\d+)/roster", p)
+        if qr_rost:
+            return self._json(200, qr_import_roster(int(qr_rost.group(1)), self._json_body()))
+        qr_upd = re.fullmatch(r"/api/qr-sessions/(\d+)/update", p)
+        if qr_upd:
+            return self._json(200, qr_update_session(int(qr_upd.group(1)), self._json_body()))
+        qr_act = re.fullmatch(r"/api/qr-sessions/(\d+)/attempt-action", p)
+        if qr_act:
+            return self._json(200, qr_attempt_action(int(qr_act.group(1)), self._json_body()))
+        qr_fsub = re.fullmatch(r"/api/qr-sessions/(\d+)/force-submit-all", p)
+        if qr_fsub:
+            return self._json(200, qr_force_submit_all(int(qr_fsub.group(1))))
+        qr_stat = re.fullmatch(r"/api/qr-sessions/(\d+)/record-stats", p)
+        if qr_stat:
+            return self._json(200, qr_record_session_stats(int(qr_stat.group(1))))
         if p == "/api/questions":
             body = self._json_body()
             payload = clean_question(body)
@@ -3352,6 +4721,11 @@ class Handler(BaseHTTPRequestHandler):
             new_id = insert_q(payload)
             save_passage_media(new_id, body)
             warnings = [f"Trùng nội dung với câu {code_of(h[0])} ở chương khác" for h in other[:3]]
+            srow = q("SELECT scope FROM chapters WHERE id=?", (payload["chapter_id"],), fetch=True)
+            ch_scope = _parse_scope(srow[0].get("scope")) if srow else None
+            cum_scope = _cumulative_scope(payload["chapter_id"]) if srow else None
+            lint = validate_question_rules(payload, ch_scope, cum_scope)
+            warnings.extend(lint["violations"] + lint["warnings"])
             return self._json(201, {"ok": True, "id": new_id, "code": code_of(new_id), "warnings": warnings})
         if p == "/api/chapters/import":  # nhập hàng loạt chương từ CSV/xlsx (cột Mã, Tên chương)
             textbook_id = int(parse_qs(u.query).get("textbook_id", [""])[0] or 0)
@@ -3359,6 +4733,25 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Chọn giáo trình trước khi nhập chương")
             dry = parse_qs(u.query).get("dry_run", ["0"])[0] == "1"
             return self._json(200, import_chapters(read_table_text(self._raw()), textbook_id, dry))
+        if p == "/api/chapters/import-scope":  # nhập hàng loạt phạm vi (scope) cho các chương theo mã bài
+            b = self._json_body()
+            tid = int(b.get("textbook_id") or 0)
+            items = b.get("items") or []
+            dry = bool(b.get("dry_run", True))
+            if not tid or not isinstance(items, list) or not items:
+                raise ValueError("Thiếu textbook_id hoặc danh sách items")
+            chs = {r["code"].strip(): r["id"] for r in q("SELECT id, code FROM chapters WHERE textbook_id=?", (tid,), fetch=True)}
+            updated, missing = [], []
+            for it in items:
+                code = str(it.get("code") or "").strip()
+                if code not in chs:
+                    missing.append(code)
+                    continue
+                scope_json = _clean_scope(it)
+                if not dry:
+                    q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, chs[code]))
+                updated.append(code)
+            return self._json(200, {"dry_run": dry, "updated": updated, "missing": missing})
         mc = re.fullmatch(r"/api/chapters/(\d+)/clear", p)
         if mc:  # xóa toàn bộ câu trong chương, giữ tên chương; sao lưu trước
             return self._json(200, clear_chapter_questions(int(mc.group(1)), bool(self._json_body().get("confirm"))))
@@ -3381,7 +4774,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, parse_rows([rows], textbook_id, dry_run=dry, docx=False))
         if p == "/api/tts":  # tạo file nghe bằng textts từ kịch bản; trả về file đính kèm như /api/media
             b = self._json_body()
-            return self._json(201, textts_audio(b.get("script", ""), b.get("engine") or "voicevox", b.get("level")))
+            return self._json(201, textts_audio(b.get("script", ""), b.get("engine") or "aivis", b.get("level")))
         if p == "/api/media":  # tải file đính kèm lên; trả về tên file để gắn vào câu
             raw = self._raw()
             name = parse_qs(u.query).get("name", ["file"])[0]
@@ -3543,6 +4936,15 @@ class Handler(BaseHTTPRequestHandler):
     # --- PUT
     def _put(self):
         path = urlparse(self.path).path
+        sc = re.fullmatch(r"/api/chapters/(\d+)/scope", path)
+        if sc:
+            rid = int(sc.group(1))
+            if not q("SELECT 1 FROM chapters WHERE id=?", (rid,), fetch=True):
+                return self._json(404, {"error": "Chương không tồn tại"})
+            b = self._json_body()
+            scope_json = _clean_scope(b.get("scope") if "scope" in b else b)
+            q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, rid))
+            return self._json(200, {"ok": True, "scope": json.loads(scope_json)})
         rn = re.fullmatch(r"/api/(courses|textbooks|chapters)/(\d+)", path)
         if rn:  # sửa tên/mã học phần, giáo trình, chương
             b = self._json_body()
@@ -3618,6 +5020,9 @@ class Handler(BaseHTTPRequestHandler):
         if cfg:
             q("DELETE FROM exam_configs WHERE id=?", (int(cfg.group(1)),))
             return self._json(200, {"ok": True})
+        qrs = re.fullmatch(r"/api/qr-sessions/(\d+)", path)
+        if qrs:
+            return self._json(200, qr_delete_session(int(qrs.group(1))))
         ln = re.fullmatch(r"/api/course_textbooks/(\d+)/(\d+)", path)
         if ln:  # gỡ giáo trình khỏi học phần; giáo trình còn chương thì phải còn ít nhất một học phần
             cid, tid = int(ln.group(1)), int(ln.group(2))
@@ -3703,7 +5108,7 @@ class Handler(BaseHTTPRequestHandler):
                     if len(ids) != want:
                         raise ValueError("Bản xem trước không khớp số câu; hãy xem trước lại")
             base = build_section(s, usage, taken, ids or None, rng, counts)
-            parts.append((str(s.get("title", "")).strip(), base, bool(s.get("shuffle", True)),
+            parts.append((str(s.get("title", "")).strip(), base, _section_shuffle(s),
                           bool(s.get("listening"))))
         if clo_mode:  # đáp án theo CĐR: mọi câu trong đề phải có CLO
             missing = [it["code"] for _, base, _, _ in parts for it in base if not it.get("clo")]
@@ -4120,7 +5525,7 @@ def print_html(body):
             continue
         ids = picked[idx] if picked and idx < len(picked) else None
         base = build_section(s, usage, taken, ids or None)
-        parts.append((str(s.get("title", "")).strip(), base, bool(s.get("shuffle", True))))
+        parts.append((str(s.get("title", "")).strip(), base, _section_shuffle(s)))
     if not parts:
         raise ValueError("Chưa có phần nào có số câu")
     rng = random.Random(1)  # cố định để xem lại cho cùng một bản
@@ -4446,7 +5851,7 @@ def main():
     srv = None
     while True:
         try:
-            srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+            srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
             break
         except OSError:
             if time.time() >= deadline:

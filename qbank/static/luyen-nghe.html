@@ -16,25 +16,50 @@ button:disabled{opacity:.4;cursor:default}
 button.on{background:var(--acc2);border-color:var(--acc);color:var(--acc);font-weight:600}
 .hidden{display:none!important}
 /* thanh trên */
-nav{display:flex;align-items:center;gap:6px;padding:0 24px;height:68px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 2px 12px rgba(31,99,240,.06)}
+body>nav{display:flex;align-items:center;gap:6px;padding:0 24px;height:68px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 2px 12px rgba(31,99,240,.06)}
 .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px;padding-right:22px;margin-right:12px;border-right:1px solid var(--line)}
 .logo i{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--acc);color:#fff;font-style:normal}
-nav a,nav .tab{display:flex;align-items:center;gap:8px;height:68px;padding:0 18px;color:var(--sub);text-decoration:none;border:0;border-bottom:3px solid transparent;border-radius:0;background:none;cursor:pointer}
-nav a:hover,nav .tab:hover{color:var(--acc);background:none}
-nav .active{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
-nav .sp{flex:1}
-nav a,nav .tab,#title{white-space:nowrap}
+body>nav a,body>nav .tab{display:flex;align-items:center;gap:8px;height:68px;padding:0 18px;color:var(--sub);text-decoration:none;border:0;border-bottom:3px solid transparent;border-radius:0;background:none;cursor:pointer}
+body>nav a:hover,body>nav .tab:hover{color:var(--acc);background:none}
+body>nav .active{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
+body>nav .sp{flex:1}
+body>nav a,body>nav .tab,#title{white-space:nowrap}
 @media(max-width:900px){#title{display:none}}
 #bTheme{border-radius:999px;padding:8px 18px}
 main{max-width:1180px;margin:26px auto;padding:0 20px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:22px 26px;margin-bottom:16px}
-/* chọn bài */
-.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.filters input{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;min-width:220px}
-.sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.set{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px;cursor:pointer}
+/* chọn bài theo cấp độ N & giáo trình */
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.level-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:16px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.level-bar .lab{color:var(--sub);font-size:15px;font-weight:600;margin-right:4px}
+.lv-btn{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:8px 16px;font-weight:600;font-size:15px;min-height:40px}
+.lv-btn .cnt{background:var(--acc2);color:var(--acc);border-radius:999px;padding:1px 8px;font-size:13px;font-weight:700}
+.lv-btn.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.lv-btn.on .cnt{background:rgba(255,255,255,.22);color:#fff}
+.picker-layout{display:grid;grid-template-columns:270px 1fr;gap:20px;align-items:start}
+.book-menu{display:block;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:12px}
+.book-menu ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.menu-lv{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--sub);padding:10px 10px 4px}
+.menu-lv:first-child{padding-top:2px}
+.book-btn{width:100%;text-align:left;display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:12px;border:1px solid transparent;background:transparent;min-height:44px}
+.book-btn:hover{background:var(--card);border-color:var(--line)}
+.book-btn.on{background:var(--card);border-color:var(--acc);color:var(--acc);box-shadow:0 4px 12px rgba(31,99,240,.10)}
+.book-btn b{font-size:15px;line-height:1.35}
+.book-btn span{font-size:13px;color:var(--sub);font-weight:400}
+.lesson-pane{min-width:0}
+.lesson-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.lesson-head h2{margin:0;font-size:19px;flex:1;min-width:180px}
+.lesson-head input{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;min-width:210px}
+.group-box{margin-bottom:20px}
+.group-box:last-child{margin-bottom:0}
+.group-title{display:flex;align-items:center;gap:10px;margin:0 0 10px;font-size:16px;color:var(--fg)}
+.group-title small{color:var(--sub);font-weight:400;font-size:14px;margin-left:auto}
+.lv-tag{display:inline-block;background:var(--acc2);color:var(--acc);border-radius:8px;padding:2px 9px;font-size:13px;font-weight:700}
+.sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.set{text-align:left;width:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 16px;cursor:pointer;min-height:44px}
 .set:hover{border-color:var(--acc);box-shadow:var(--shadow)}
-.set b{display:block;margin-bottom:4px}.set span{color:var(--sub);font-size:15px}
+.set b{display:block;margin-bottom:4px;font-size:16px;line-height:1.4}.set span{color:var(--sub);font-size:14px;font-weight:400}
+#quickJump{max-width:280px;margin-right:10px;padding:6px 12px;font-size:14px;border-radius:10px}
 .note{color:var(--sub);padding:24px;text-align:center}
 .err{background:#fdecec;color:#9b1c1c;border:1px solid #f4b8b8;border-radius:12px;padding:12px 16px;margin-bottom:12px}
 [data-theme=dark] .err{background:#3a1b1b;color:#ffb4b4;border-color:#7a2c2c}
@@ -84,11 +109,11 @@ kbd{background:var(--acc2);border:1px solid var(--line);border-radius:6px;paddin
 .keys{color:var(--sub);font-size:14px;line-height:1.9}
 #osd{position:fixed;top:84px;right:28px;background:rgba(15,31,61,.88);color:#fff;border-radius:12px;padding:10px 20px;font-size:20px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}
 #osd.show{opacity:1}
-body.embed .logo,body.embed nav a[href="/"],body.embed nav .tab.active{display:none}
-body.embed nav{height:52px;padding:0 12px}
-body.embed nav .tab{height:52px}
+body.embed .logo,body.embed>nav a[href="/"],body.embed>nav .tab.active{display:none}
+body.embed>nav{height:52px;padding:0 12px}
+body.embed>nav .tab{height:52px}
 body.embed main{margin-top:14px}
-@media(max-width:760px){.opts{grid-template-columns:1fr}.player{flex-wrap:wrap}.vol{width:100%}nav a,nav .tab{padding:0 10px}}
+@media(max-width:760px){.picker-layout{grid-template-columns:1fr}.opts{grid-template-columns:1fr}.player{flex-wrap:wrap}.vol{width:100%}body>nav a,body>nav .tab{padding:0 10px}#quickJump{display:none}}
 </style>
 </head>
 <body class="novi">
@@ -100,18 +125,25 @@ body.embed main{margin-top:14px}
   <button class="tab" id="btnPick">Chọn bài</button>
   <button class="tab" id="btnRandom">Bốc ngẫu nhiên</button>
   <span class="sp"></span>
+  <select id="quickJump" class="hidden" aria-label="Chuyển nhanh bài nghe"></select>
   <span id="title" style="color:var(--sub);margin-right:14px"></span>
   <button id="bTheme" title="Sáng / tối">Sáng</button>
 </nav>
 <main>
   <section id="picker" class="card">
-    <div class="filters">
-      <select id="fCourse"><option value="">Mọi học phần</option></select>
-      <select id="fBook"><option value="">Mọi giáo trình</option></select>
-      <input id="fText" placeholder="Tìm tên chương...">
+    <div id="levelBar" class="level-bar" role="group" aria-label="Chọn cấp độ JLPT"></div>
+    <div class="picker-layout">
+      <nav id="bookMenu" class="book-menu" aria-label="Menu giáo trình"></nav>
+      <div class="lesson-pane">
+        <div class="lesson-head">
+          <h2 id="paneTitle">Tất cả bài nghe</h2>
+          <input id="fText" type="search" aria-label="Tìm tên bài hoặc giáo trình" placeholder="Tìm tên bài...">
+          <button type="button" id="btnPickRandom">Bốc ngẫu nhiên</button>
+        </div>
+        <div id="msg"></div>
+        <div id="sets"></div>
+      </div>
     </div>
-    <div id="msg"></div>
-    <div id="sets" class="sets"></div>
   </section>
 
   <section id="player" class="hidden">
@@ -121,6 +153,7 @@ body.embed main{margin-top:14px}
         <span class="clock">Thời gian <span id="clock">00:00</span></span>
         <span class="sp"></span>
         <span class="code" id="code"></span>
+        <button id="bEditQ" class="hidden" type="button" style="padding:4px 12px;font-size:14px;border-radius:999px" title="Mở câu này trong Ngân hàng để sửa">✎ Sửa câu</button>
       </div>
       <div class="player">
         <button id="bPlay">Phát</button>
@@ -175,9 +208,20 @@ const au = $("#au");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let sets = [], set = null, idx = 0, fileIdx = 0, rate = 1, fs = 30, t0 = Date.now(), tick = null;
 
-// giao diện sáng/tối (nhớ lựa chọn)
-function theme(t) { document.documentElement.dataset.theme = t; $("#bTheme").textContent = t === "dark" ? "Tối" : "Sáng"; try { localStorage.setItem("qbank-nghe-theme", t); } catch (e) {} }
-theme((() => { try { return localStorage.getItem("qbank-nghe-theme") || "light"; } catch (e) { return "light"; } })());
+// giao diện sáng/tối (nhớ lựa chọn, đồng bộ với QBank khi nhúng)
+function theme(t, save = true) {
+  document.documentElement.dataset.theme = t;
+  $("#bTheme").textContent = t === "dark" ? "Tối" : "Sáng";
+  if (save) try { localStorage.setItem("qbank-nghe-theme", t); } catch (e) {}
+}
+theme((() => {
+  try {
+    const isEmbed = new URLSearchParams(location.search).get("embed") === "1";
+    const cs = localStorage.getItem("color-scheme");
+    if (isEmbed) return (cs === "dark" || cs === "light") ? cs : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    return localStorage.getItem("qbank-nghe-theme") || ((cs === "dark" || cs === "light") ? cs : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  } catch (e) { return "light"; }
+})(), false);
 $("#bTheme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
 // furigana: {漢字|かな} và 漢字{かな}; HTML đã được escape trước
@@ -198,7 +242,74 @@ async function api(path) {
   return d;
 }
 
-// ---- chọn bài
+// ---- chọn bài theo cấp độ N & giáo trình
+const LV_ORDER = ["N5", "N4", "N3", "N2", "N1", "Khác"];
+let selLevel = "", selBook = "";
+
+function setLevelOf(s) { return s.level || "Khác"; }
+function lessonLabel(s) {
+  return (s.chapter_code && s.chapter_title) ? `${s.chapter_code} - ${s.chapter_title}` : s.chapter;
+}
+function filtered(ignoreText) {
+  const t = ignoreText ? "" : $("#fText").value.trim().toLowerCase();
+  return sets.filter(s => (!selLevel || setLevelOf(s) === selLevel)
+    && (!selBook || String(s.textbook_id) === selBook)
+    && (!t || (s.chapter + " " + s.chapter_title + " " + s.textbook + " " + setLevelOf(s)).toLowerCase().includes(t)));
+}
+function renderLevelBar() {
+  const counts = {};
+  sets.forEach(s => { const lv = setLevelOf(s); counts[lv] = (counts[lv] || 0) + 1; });
+  const levels = LV_ORDER.filter(lv => counts[lv]);
+  const btns = [`<button type="button" class="lv-btn${!selLevel ? " on" : ""}" data-lv="" aria-pressed="${!selLevel}">Tất cả <span class="cnt">${sets.length}</span></button>`]
+    .concat(levels.map(lv => `<button type="button" class="lv-btn${selLevel === lv ? " on" : ""}" data-lv="${esc(lv)}" aria-pressed="${selLevel === lv}">${esc(lv)} <span class="cnt">${counts[lv]}</span></button>`));
+  $("#levelBar").innerHTML = `<span class="lab">Cấp độ:</span>` + btns.join("");
+}
+function renderBookMenu() {
+  const inLevel = sets.filter(s => !selLevel || setLevelOf(s) === selLevel);
+  const totalQ = inLevel.reduce((a, s) => a + s.count, 0);
+  const booksByLv = new Map();
+  inLevel.forEach(s => {
+    const lv = setLevelOf(s);
+    if (!booksByLv.has(lv)) booksByLv.set(lv, new Map());
+    const bm = booksByLv.get(lv);
+    const k = String(s.textbook_id);
+    if (!bm.has(k)) bm.set(k, { id: k, name: s.textbook, lessons: 0, questions: 0 });
+    const b = bm.get(k);
+    b.lessons += 1;
+    b.questions += s.count;
+  });
+  let html = `<ul><li><button type="button" class="book-btn${!selBook ? " on" : ""}" data-book="" aria-pressed="${!selBook}">
+    <b>Tất cả giáo trình</b><span>${inLevel.length} bài · ${totalQ} câu</span></button></li></ul>`;
+  for (const lv of LV_ORDER) {
+    const bm = booksByLv.get(lv);
+    if (!bm) continue;
+    if (!selLevel) html += `<div class="menu-lv">Cấp độ ${esc(lv)}</div>`;
+    html += `<ul>` + [...bm.values()].map(b => `<li><button type="button" class="book-btn${selBook === b.id ? " on" : ""}" data-book="${b.id}" aria-pressed="${selBook === b.id}">
+      <b>${esc(b.name)}</b><span>${b.lessons} bài · ${b.questions} câu</span></button></li>`).join("") + `</ul>`;
+  }
+  $("#bookMenu").innerHTML = html;
+}
+function renderSets() {
+  const list = filtered();
+  const bookName = selBook ? (sets.find(s => String(s.textbook_id) === selBook)?.textbook || "") : "";
+  $("#paneTitle").textContent = [selLevel || "Tất cả cấp độ", bookName].filter(Boolean).join(" · ") + ` (${list.length} bài)`;
+  const groups = new Map();
+  list.forEach(s => {
+    const key = setLevelOf(s) + "|" + s.textbook_id;
+    if (!groups.has(key)) groups.set(key, { level: setLevelOf(s), textbook: s.textbook, items: [] });
+    groups.get(key).items.push(s);
+  });
+  $("#sets").innerHTML = [...groups.values()].map(g => {
+    const qTotal = g.items.reduce((a, s) => a + s.count, 0);
+    return `<section class="group-box">
+      <h3 class="group-title"><span class="lv-tag">${esc(g.level)}</span>${esc(g.textbook)}<small>${g.items.length} bài · ${qTotal} câu</small></h3>
+      <div class="sets">${g.items.map(s => `<button type="button" class="set" data-id="${s.chapter_id}"><b>${esc(lessonLabel(s))}</b>
+        <span>${esc(s.course || "")} · ${s.count} câu có audio</span></button>`).join("")}</div>
+    </section>`;
+  }).join("");
+  $("#msg").innerHTML = list.length ? "" : `<div class="note">${sets.length ? "Không có bài khớp bộ lọc." : "Chưa có bài nghe nào trong QBank (cần câu có file audio)."}</div>`;
+}
+function renderPicker() { renderLevelBar(); renderBookMenu(); renderSets(); }
 async function loadSets() {
   try {
     sets = await api("/api/listening/sets");
@@ -206,32 +317,33 @@ async function loadSets() {
     $("#msg").innerHTML = `<div class="err">Không kết nối được QBank (${esc(e.message)}). Hãy bật QBank rồi tải lại trang.</div>`;
     return;
   }
-  const co = {}, bk = {};
-  sets.forEach(s => { if (s.course_id) co[s.course_id] = s.course; bk[s.textbook_id] = s.textbook; });
-  $("#fCourse").innerHTML = `<option value="">Mọi học phần</option>` + Object.entries(co).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
-  $("#fBook").innerHTML = `<option value="">Mọi giáo trình</option>` + Object.entries(bk).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  renderPicker();
+}
+$("#levelBar").onclick = e => {
+  const btn = e.target.closest(".lv-btn");
+  if (!btn) return;
+  selLevel = btn.dataset.lv;
+  if (selBook && !sets.some(s => String(s.textbook_id) === selBook && (!selLevel || setLevelOf(s) === selLevel))) selBook = "";
+  renderPicker();
+};
+$("#bookMenu").onclick = e => {
+  const btn = e.target.closest(".book-btn");
+  if (!btn) return;
+  selBook = btn.dataset.book;
+  renderBookMenu();
   renderSets();
-}
-function filtered() {
-  const c = $("#fCourse").value, b = $("#fBook").value, t = $("#fText").value.trim().toLowerCase();
-  return sets.filter(s => (!c || String(s.course_id) === c) && (!b || String(s.textbook_id) === b)
-    && (!t || (s.chapter + " " + s.chapter_title).toLowerCase().includes(t)));
-}
-function renderSets() {
-  const list = filtered();
-  $("#sets").innerHTML = list.map(s => `<div class="set" data-id="${s.chapter_id}"><b>${esc(s.chapter)}</b>
-    <span>${esc(s.course || "")} · ${s.count} câu có audio</span></div>`).join("");
-  $("#msg").innerHTML = list.length ? "" : `<div class="note">${sets.length ? "Không có bài khớp bộ lọc." : "Chưa có bài nghe nào trong QBank (cần câu có file audio)."}</div>`;
-}
+};
 $("#sets").onclick = e => { const el = e.target.closest(".set"); if (el) openSet(+el.dataset.id); };
-["#fCourse", "#fBook"].forEach(s => $(s).onchange = renderSets);
 $("#fText").oninput = renderSets;
-$("#btnPick").onclick = () => { au.pause(); $("#player").classList.add("hidden"); $("#picker").classList.remove("hidden"); $("#title").textContent = ""; };
-$("#btnRandom").onclick = () => {
+$("#btnPick").onclick = () => { au.pause(); $("#player").classList.add("hidden"); $("#picker").classList.remove("hidden"); $("#quickJump").classList.add("hidden"); $("#title").textContent = ""; };
+const pickRandom = () => {
   const list = filtered();
   if (!list.length) { $("#picker").classList.remove("hidden"); $("#msg").innerHTML = `<div class="err">Không có bài nào để bốc.</div>`; return; }
   openSet(list[Math.floor(Math.random() * list.length)].chapter_id);
 };
+$("#btnRandom").onclick = pickRandom;
+$("#btnPickRandom").onclick = pickRandom;
+$("#quickJump").onchange = e => { if (e.target.value) openSet(+e.target.value); };
 
 // ---- phát bài
 async function openSet(id) {
@@ -239,6 +351,14 @@ async function openSet(id) {
   catch (e) { $("#picker").classList.remove("hidden"); $("#msg").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   $("#picker").classList.add("hidden"); $("#player").classList.remove("hidden");
   $("#title").textContent = set.chapter;
+  const curMeta = sets.find(s => s.chapter_id === id);
+  const peers = curMeta ? sets.filter(s => s.textbook_id === curMeta.textbook_id) : [];
+  if (peers.length > 1) {
+    $("#quickJump").innerHTML = peers.map(p => `<option value="${p.chapter_id}"${p.chapter_id === id ? " selected" : ""}>${esc(lessonLabel(p))} (${p.count})</option>`).join("");
+    $("#quickJump").classList.remove("hidden");
+  } else {
+    $("#quickJump").classList.add("hidden");
+  }
   go(0);
 }
 const cur = () => set.items[idx];
@@ -248,6 +368,12 @@ function go(i) {
   const it = cur();
   $("#num").textContent = `Câu ${idx + 1} / ${set.items.length}`;
   $("#code").textContent = it.code;
+  const eb = $("#bEditQ");
+  if (eb) {
+    const canEdit = document.body.classList.contains("embed") && it.id;
+    eb.classList.toggle("hidden", !canEdit);
+    eb.onclick = () => { au.pause(); window.parent.postMessage({ type: "qbank-edit-question", id: it.id }, location.origin); };
+  }
   t0 = Date.now();
   $("#passage").innerHTML = it.passage ? furi(it.passage) : "";
   $("#qtext").innerHTML = furi(it.content);

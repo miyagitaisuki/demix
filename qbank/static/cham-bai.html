@@ -3,39 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  var _cs = localStorage.getItem("color-scheme");
+  if (_cs === "light" || _cs === "dark") {
+    document.documentElement.dataset.theme = _cs;
+    document.querySelector('meta[name="color-scheme"]').content = _cs;
+  }
+} catch (e) {}
+</script>
 <title>QBank - Chấm phiếu trắc nghiệm</title>
 <style>
-  :root { --b:#2563eb; --line:#e2e8f0; --mut:#64748b; }
+  :root {
+    color-scheme: light dark;
+    --b: #2563eb;
+    --b-btn: #2563eb;
+    --line: #e2e8f0;
+    --line-ctrl: #cbd5e1;
+    --bg-page: #f1f5f9;
+    --surface: #ffffff;
+    --bg-soft: #f8fafc;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --mut: #64748b;
+    --err: #b91c1c;
+    --ok: #15803d;
+    --warn: #b45309;
+    --drop-bd: #93c5fd; --drop-fg: #1e40af; --drop-bg: #eff6ff; --drop-over: #dbeafe;
+    --tw-bg: #fef3c7; --tw-fg: #92400e;
+    --te-bg: #fee2e2; --te-fg: #991b1b;
+    --tg-bg: #dcfce7; --tg-fg: #166534;
+    accent-color: var(--b);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --b: #60a5fa; --b-btn: #2563eb;
+      --line: #293548; --line-ctrl: #334155;
+      --bg-page: #0b1120; --surface: #111827; --bg-soft: #182234;
+      --ink: #f1f5f9; --ink-2: #cbd5e1; --mut: #94a3b8;
+      --err: #fca5a5; --ok: #4ade80; --warn: #fbbf24;
+      --drop-bd: #3b82f6; --drop-fg: #93c5fd; --drop-bg: #172554; --drop-over: #1e3a8a;
+      --tw-bg: #451a03; --tw-fg: #fde68a;
+      --te-bg: #450a0a; --te-fg: #fca5a5;
+      --tg-bg: #052e16; --tg-fg: #bbf7d0;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --b: #60a5fa; --b-btn: #2563eb;
+    --line: #293548; --line-ctrl: #334155;
+    --bg-page: #0b1120; --surface: #111827; --bg-soft: #182234;
+    --ink: #f1f5f9; --ink-2: #cbd5e1; --mut: #94a3b8;
+    --err: #fca5a5; --ok: #4ade80; --warn: #fbbf24;
+    --drop-bd: #3b82f6; --drop-fg: #93c5fd; --drop-bg: #172554; --drop-over: #1e3a8a;
+    --tw-bg: #451a03; --tw-fg: #fde68a;
+    --te-bg: #450a0a; --te-fg: #fca5a5;
+    --tg-bg: #052e16; --tg-fg: #bbf7d0;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.45 "Segoe UI", Arial, sans-serif; color:#0f172a; background:#f1f5f9; }
+  body { margin:0; font:14px/1.45 "Segoe UI", Arial, sans-serif; color:var(--ink); background:var(--bg-page); }
   body.embed { background:transparent; }
   .wrap { max-width:1280px; margin:0 auto; padding:14px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
-  h2 { font-size:16px; margin:0 0 10px; } h2 .n { display:inline-block; width:22px; height:22px; border-radius:50%; background:var(--b); color:#fff; text-align:center; font-size:13px; line-height:22px; margin-right:6px; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  h2 { font-size:16px; margin:0 0 10px; } h2 .n { display:inline-block; width:22px; height:22px; border-radius:50%; background:var(--b-btn); color:#fff; text-align:center; font-size:13px; line-height:22px; margin-right:6px; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:6px 0; }
-  label { color:#334155; }
-  input, select, textarea, button { font:inherit; }
+  label { color:var(--ink-2); }
+  input, select, textarea, button { font:inherit; color:var(--ink); }
   input[type=number] { width:70px; }
-  select, input, textarea { border:1px solid #cbd5e1; border-radius:8px; padding:5px 8px; background:#fff; }
+  select, input, textarea { border:1px solid var(--line-ctrl); border-radius:8px; padding:5px 8px; background:var(--surface); }
   textarea { width:100%; font-family:Consolas, monospace; }
-  button { border:1px solid #cbd5e1; background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer; }
-  button.p { background:var(--b); color:#fff; border-color:var(--b); }
+  button { border:1px solid var(--line-ctrl); background:var(--surface); border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button.p { background:var(--b-btn); color:#fff; border-color:var(--b-btn); }
   button:disabled { opacity:.5; cursor:default; }
   .sub { color:var(--mut); font-size:12.5px; }
-  .err { color:#b91c1c; } .ok { color:#15803d; } .warn { color:#b45309; }
-  .drop { border:2px dashed #93c5fd; border-radius:12px; padding:22px; text-align:center; color:#1e40af; background:#eff6ff; cursor:pointer; }
-  .drop.over { background:#dbeafe; }
+  .err { color:var(--err); } .ok { color:var(--ok); } .warn { color:var(--warn); }
+  .drop { border:2px dashed var(--drop-bd); border-radius:12px; padding:22px; text-align:center; color:var(--drop-fg); background:var(--drop-bg); cursor:pointer; }
+  .drop.over { background:var(--drop-over); }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th, td { border-bottom:1px solid var(--line); padding:6px 6px; text-align:left; vertical-align:middle; }
-  th { background:#f8fafc; position:sticky; top:0; z-index:1; }
+  th { background:var(--bg-soft); position:sticky; top:0; z-index:1; }
   td.num, th.num { text-align:right; }
   td input.ans { width:100%; min-width:220px; font-family:Consolas, monospace; font-size:12.5px; }
   td input.sbd { width:96px; font-family:Consolas, monospace; }
   .thumb { width:54px; height:70px; object-fit:cover; border:1px solid var(--line); border-radius:4px; cursor:pointer; }
   .tag { display:inline-block; padding:1px 7px; border-radius:10px; font-size:12px; margin:1px 2px 1px 0; }
-  .tag.w { background:#fef3c7; color:#92400e; } .tag.e { background:#fee2e2; color:#991b1b; } .tag.g { background:#dcfce7; color:#166534; }
+  .tag.w { background:var(--tw-bg); color:var(--tw-fg); } .tag.e { background:var(--te-bg); color:var(--te-fg); } .tag.g { background:var(--tg-bg); color:var(--tg-fg); }
   .viewer { display:none; position:fixed; inset:0; background:rgba(15,23,42,.75); z-index:50; padding:18px; }
-  .viewer .box { background:#fff; border-radius:12px; max-width:1100px; margin:0 auto; height:100%; display:flex; flex-direction:column; }
+  .viewer .box { background:var(--surface); border:1px solid var(--line); border-radius:12px; max-width:1100px; margin:0 auto; height:100%; display:flex; flex-direction:column; }
   .viewer .hd { padding:10px 14px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .viewer .bd { flex:1; overflow:auto; padding:10px; text-align:center; }
   .viewer canvas { max-width:100%; cursor:crosshair; }
@@ -90,7 +146,10 @@
 
   <div class="card">
     <h2><span class="n">3</span>Kết quả</h2>
-    <div class="row" id="summary" class="sub"></div>
+    <div class="row" style="justify-content:space-between">
+      <div class="row" id="summary" style="margin:0"></div>
+      <label class="sub"><input type="checkbox" id="onlyNeed" onchange="render()"> Chỉ hiện phiếu cần xem</label>
+    </div>
     <div style="overflow:auto;max-height:70vh">
     <table>
       <thead><tr><th>#</th><th>Ảnh</th><th>Số báo danh</th><th>Mã đề</th><th>Bài làm đọc được (sửa được)</th>
@@ -491,6 +550,7 @@ function render() {
   const sbdCount = {};
   SHEETS.forEach(s => { if (s.sbd) sbdCount[s.sbd] = (sbdCount[s.sbd] || 0) + 1; });
   let need = 0;
+  const onlyNeed = $("#onlyNeed")?.checked;
   $("#tb").innerHTML = SHEETS.map((s, i) => {
     const g = s.grade || {};
     const flags = [];
@@ -503,7 +563,9 @@ function render() {
     if (qs.length) flags.push(`<span class="tag w" title="Câu ${qs.join(", ")}">${qs.length} câu không chắc</span>`);
     const multi = Object.entries(s.answers || {}).filter(([, v]) => v === "*").map(([n]) => n);
     if (multi.length) flags.push(`<span class="tag w" title="Câu ${multi.join(", ")}">${multi.length} câu tô nhiều ô</span>`);
-    if (flags.length) need++; else flags.push(`<span class="tag g">ổn</span>`);
+    const hasIssue = flags.length > 0;
+    if (hasIssue) need++; else flags.push(`<span class="tag g">ổn</span>`);
+    if (onlyNeed && !hasIssue) return "";
     return `<tr>
       <td>${i + 1}</td>
       <td><img class="thumb" src="${s.url}" onclick="openViewer(${i})" title="${esc(s.name)}"></td>
@@ -626,6 +688,11 @@ function downloadItems() {
   });
   csvDownload(`PhanTichCau_${stamp()}.csv`, rows);
 }
+function goStats() {
+  if (document.body.classList.contains("embed")) {
+    window.parent.postMessage({ type: "qbank-goto-tab", tab: "stats" }, location.origin);
+  }
+}
 async function saveResults() {
   if (SRC !== "export" || !EXP) return;
   const sheets = SHEETS.filter(s => s.grade && s.grade.total).map(s => ({ code: s.code, made: s.made, answers: s.answers }));
@@ -634,7 +701,8 @@ async function saveResults() {
   if (name === null) return;
   try {
     const r = await postJson("/api/omr/results", { export_id: EXP.id, exam_code: name, sheets });
-    $("#saveMsg").innerHTML = `<span class="ok">Đã lưu tỷ lệ đúng của ${r.questions} câu (${sheets.length} phiếu) vào kỳ "${esc(r.exam_code)}".</span>`;
+    const navBtn = document.body.classList.contains("embed") ? ` <button type="button" onclick="goStats()">Xem phân tích độ khó →</button>` : "";
+    $("#saveMsg").innerHTML = `<span class="ok">Đã lưu tỷ lệ đúng của ${r.questions} câu (${sheets.length} phiếu) vào kỳ "${esc(r.exam_code)}".</span>${navBtn}`;
   } catch (e) { $("#saveMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 window.addEventListener("beforeunload", e => { if (SHEETS.length) { e.preventDefault(); e.returnValue = ""; } });
