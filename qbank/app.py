@@ -607,7 +607,7 @@ def to_textts_script(text):
     return "\n".join(lines)
 
 
-def textts_audio(script, engine="voicevox", level=None):
+def textts_audio(script, engine="aivis", level=None):
     """Nhờ textts đọc kịch bản, lưu mp3 vào thư mục media; trả về {kind, file, name} để gắn vào câu."""
     raw_script = script
     script = to_textts_script(script)
@@ -729,7 +729,7 @@ def listening_track(code, flat, opts):
     segs = listening_segments(flat, repeat, answer_s)
     if not segs:
         return None
-    engine = opts.get("engine") if opts.get("engine") in TEXTTS_ENGINES else "voicevox"
+    engine = opts.get("engine") if opts.get("engine") in TEXTTS_ENGINES else "aivis"
     level = opts.get("level") if opts.get("level") in ("N5", "N4", "N3", "N2", "N1") else None
     if not level:
         for _, _, it in flat:
@@ -1092,7 +1092,7 @@ def norm_tts(value):
     """Kịch bản đã dùng để tạo file nghe bằng textts (lưu kèm file để sửa và tạo lại)."""
     if not isinstance(value, dict) or not str(value.get("script", "")).strip():
         return None
-    engine = value.get("engine") if value.get("engine") in TEXTTS_ENGINES else "voicevox"
+    engine = value.get("engine") if value.get("engine") in TEXTTS_ENGINES else "aivis"
     level = value.get("level") if value.get("level") in ("N5", "N4", "N3", "N2", "N1") else ""
     return {"script": str(value["script"]).strip()[:5000], "engine": engine, "level": level}
 

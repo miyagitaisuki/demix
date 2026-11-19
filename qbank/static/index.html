@@ -707,10 +707,8 @@ try {
   <nav class="stepper" id="stepper">
     <button class="step on" data-step="1" onclick="goStep(1)"><span>1</span> Phần và dạng câu</button>
     <button class="step" data-step="2" onclick="goStep(2)"><span>2</span> Số câu và đoạn</button>
-    <button class="step" data-step="3" onclick="goStep(3)"><span>3</span> Thông tin đề</button>
-    <button class="step" data-step="4" onclick="goStep(4)"><span>4</span> Mẫu và mã đề</button>
-    <button class="step" data-step="5" onclick="goStep(5)"><span>5</span> Xem trước</button>
-    <button class="step" data-step="6" onclick="goStep(6)"><span>6</span> Xác nhận và xuất</button>
+    <button class="step" data-step="3" onclick="goStep(3)"><span>3</span> Thông tin, mẫu và mã đề</button>
+    <button class="step" data-step="4" onclick="goStep(4)"><span>4</span> Xem trước và xuất</button>
   </nav>
 
   <!-- Bước 1: phần và dạng câu (cấu trúc đã lưu, tiêu đề, dạng, xáo) -->
@@ -1648,7 +1646,7 @@ async function openTts(t, i) {
     TTS_EDIT = { t, i };
     $("#eTtsTarget").value = t;
     $("#eTtsScript").value = m.tts.script;
-    $("#eTtsEngine").value = m.tts.engine || "voicevox";
+    $("#eTtsEngine").value = m.tts.engine || "aivis";
     $("#eTtsLevel").value = m.tts.level || "";
     $("#eTtsBtn").textContent = "Tạo lại (thay file cũ)";
   } else {
@@ -3051,12 +3049,13 @@ async function swapItem(si, ii) {
 }
 
 
-// ---------- wizard xuất đề: 6 bước, mỗi bước xác nhận trước khi sang bước sau
+// ---------- wizard xuất đề: 4 bước (bước 3 gộp pane 3+4, bước 4 gộp pane 5+6), mỗi bước xác nhận trước khi sang bước sau
 let STEP = 1;
-const STEPS = 6;
+const STEPS = 4;
+const STEP_PANES = {1: [1], 2: [2], 3: [3, 4], 4: [5, 6]};
 const STEP_HINT = {1: "Đặt tên phần, chọn dạng câu và xáo.", 2: "Nhập số câu và số đoạn cho từng chương.",
-                   3: "Kiểm tra thông tin in trên đề.", 4: "Chọn mẫu, số mã đề và đáp án.",
-                   5: "Xem và đổi câu (tùy chọn).", 6: "Kiểm tra tóm tắt rồi xuất."};
+                   3: "Kiểm tra thông tin in trên đề, chọn mẫu, số mã đề và đáp án.",
+                   4: "Xem và đổi câu (tùy chọn), kiểm tra tóm tắt rồi xuất."};
 function setPreviewStatus() {
   if (!PREVIEW) { $("#previewStatus").textContent = "Chưa xem trước: câu sẽ chọn ngẫu nhiên khi xuất."; return; }
   const n = PREVIEW.sections.reduce((a, s) => a + s.items.length, 0);
@@ -3121,15 +3120,16 @@ $("#export")?.addEventListener("change", () => setTimeout(updateExamSummary, 0))
 
 function goStep(n) {
   n = Math.max(1, Math.min(STEPS, n));
-  if (n > STEP) for (let k = STEP; k < n; k++) if (!validateStep(k)) return;
-  if (n === 5 || n === 6) validateStep(5);
+  if (n > STEP) for (let k = STEP; k < n; k++) if (!STEP_PANES[k].every(validateStep)) return;
+  if (n === STEPS) validateStep(5);
   STEP = n;
   applyStep();
   updateExamSummary();
 }
 // bảng phần (#sections) nằm ở bước 1 (tiêu đề, dạng) hoặc bước 2 (bảng số câu): chuyển chỗ khi đổi bước, giữ nguyên giá trị đã nhập
 function applyStep() {
-  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane" + STEP));
+  STEP = Math.max(1, Math.min(STEPS, STEP || 1));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", STEP_PANES[STEP].some(k => p.id === "pane" + k)));
   document.querySelectorAll(".step").forEach(b => {
     const k = +b.dataset.step;
     b.classList.toggle("on", k === STEP);
@@ -3141,8 +3141,7 @@ function applyStep() {
   $("#btnNext").style.display = STEP === STEPS ? "none" : "";
   $("#stepHint").textContent = `Bước ${STEP}/${STEPS}: ${STEP_HINT[STEP]}`;
   if (STEP === 2) renderAll();
-  if (STEP === STEPS) buildSummary();
-  if (STEP === 5) setPreviewStatus();
+  if (STEP === STEPS) { buildSummary(); setPreviewStatus(); }
 }
 function buildSummary() {
   const sections = readSections();
@@ -3163,7 +3162,7 @@ function buildSummary() {
       <tr><td>Mẫu đề / đáp án</td><td>${esc(v("tpl"))} / ${esc(v("keyTpl"))}</td></tr>
       <tr><td>Số mã đề</td><td>${esc(v("variants"))} mã, bắt đầu từ ${esc(v("prefix"))}${esc(v("start"))}; đáp án ${$("#keySeparate").checked ? "ra file riêng" : "cuối đề"}</td></tr>
       <tr><td>Chọn câu</td><td>${cur ? `Đã xem trước: ${PREVIEW.sections.reduce((a, s) => a + s.items.length, 0)} câu (đúng các câu đã xem)` : "Chưa xem trước: chọn ngẫu nhiên khi xuất"}
-          <button class="g" onclick="goStep(5)">Xem / sửa</button></td></tr>
+          <button class="g" onclick="$('#pane5').scrollIntoView({behavior:'smooth'})">Xem / sửa</button></td></tr>
     </table>
     <table><thead><tr><th>Phần</th><th>Dạng</th><th class="num">Số câu (ma trận)</th><th class="num">Số đoạn</th><th>Xáo</th></tr></thead>
       <tbody>${rows || `<tr><td colspan="5" class="msg">Chưa có phần nào.</td></tr>`}</tbody></table>
