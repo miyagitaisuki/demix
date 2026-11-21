@@ -438,6 +438,7 @@ try {
       <button data-tab="bank">Ngân hàng</button>
       <button data-tab="struct">Cấu trúc</button>
       <button data-tab="stats">Thống kê</button>
+      <button data-tab="audit">Kiểm định</button>
       <button data-tab="export">Xuất đề</button>
       <button data-tab="grade">Chấm bài</button>
       <button data-tab="qrtest">Thi QR</button>
@@ -525,6 +526,17 @@ try {
           <button class="rbtn" onclick="withBusy(this, analyzeScores)"><i class="fa-solid fa-chart-column"></i><span>Phân tích bảng điểm</span></button>
         </div>
         <div class="rgroup-name">Dữ liệu</div>
+      </div>
+    </div>
+    <div class="ribbon-page" data-page="audit">
+      <div class="rgroup">
+        <div class="rgroup-items">
+          <button class="rbtn" onclick="withBusy(this, runMechanicalAudit)"><i class="fa-solid fa-magnifying-glass-chart"></i><span>Chạy Audit</span></button>
+          <button class="rbtn" onclick="auditSelectErrors()"><i class="fa-solid fa-circle-exclamation"></i><span>Chọn câu lỗi</span></button>
+          <button class="rbtn" onclick="auditSelectVeto()"><i class="fa-solid fa-shield-halved"></i><span>Chọn Veto ≤55đ</span></button>
+          <button class="rbtn d" onclick="withBusy(this, auditDeactivateSelected)"><i class="fa-solid fa-ban"></i><span>Ngưng dùng</span></button>
+        </div>
+        <div class="rgroup-name">Kiểm định cơ học</div>
       </div>
     </div>
     <div class="ribbon-page" data-page="export">
@@ -690,6 +702,72 @@ try {
       <button class="g" onclick="withBusy(this, analyzeScores)">Phân tích</button>
     </div>
     <div id="scoreBox"></div>
+  </div>
+</section>
+
+<!-- ============ KIỂM ĐỊNH CƠ HỌC ============ -->
+<section id="audit">
+  <div class="panel">
+    <h3 class="ph">Kiểm định cơ học (Rule-based Audit)</h3>
+    <span class="sub ps">Chạy trực tiếp bộ hàm kiểm tra quy chuẩn JLPT &amp; điểm chất lượng (không dùng AI) để lọc câu lỗi và chuyển sang Ngưng dùng.</span>
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+      <div class="f"><label>Học phần</label><select id="auditCourse" onchange="fillAuditTextbooks()"></select></div>
+      <div class="f"><label>Giáo trình</label><select id="auditTextbook" onchange="fillAuditChapters()"></select></div>
+      <div class="f"><label>Chương</label><select id="auditChapter"></select></div>
+      <div class="f"><label>Trạng thái quét</label>
+        <select id="auditStatusMode">
+          <option value="active">Nháp + Đã duyệt (mặc định)</option>
+          <option value="da_duyet">Chỉ Đã duyệt</option>
+          <option value="nhap">Chỉ Nháp</option>
+          <option value="all">Tất cả (gồm Ngưng dùng)</option>
+        </select>
+      </div>
+      <div class="f"><label>Bộ lọc kết quả</label>
+        <select id="auditFilterMode">
+          <option value="errors">Chỉ câu có lỗi cứng (error)</option>
+          <option value="veto">Câu lỗi hoặc điểm ≤ 55 (Veto)</option>
+          <option value="all_issues">Mọi câu có lỗi hoặc cảnh báo</option>
+        </select>
+      </div>
+    </div>
+    <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px;align-items:center">
+      <label><input type="checkbox" id="auditCheckLinks" checked> Kiểm tra thiếu audio / đoạn văn (<code>check_links</code>)</label>
+      <label><input type="checkbox" id="auditRubySync"> Bắt buộc đồng bộ furigana <code>{漢字|かな}</code> (<code>require_ruby_sync</code>)</label>
+      <button class="p" onclick="withBusy(this, runMechanicalAudit)"><i class="fa-solid fa-play"></i> Chạy Audit cơ học</button>
+    </div>
+  </div>
+
+  <div id="auditSummary" class="kpis" style="display:none"></div>
+
+  <div class="panel" id="auditResultPanel" style="display:none">
+    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div>
+        <h3 class="ph" style="margin:0">Danh sách câu phát hiện vấn đề</h3>
+        <span class="sub" id="auditSelInfo">Chưa chọn câu nào</span>
+      </div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button class="g" onclick="auditSelectErrors()">Chọn câu lỗi (error)</button>
+        <button class="g" onclick="auditSelectVeto()">Chọn Veto (≤ 55đ)</button>
+        <button class="g" onclick="auditClearSel()">Bỏ chọn</button>
+        <button class="d" onclick="withBusy(this, auditDeactivateSelected)"><i class="fa-solid fa-ban"></i> Chuyển sang Ngưng dùng</button>
+      </div>
+    </div>
+    <div class="tblwrap" style="max-height:560px">
+      <table id="auditTable" class="qtable">
+        <thead>
+          <tr>
+            <th style="width:32px"><input type="checkbox" id="auditChkAll" onchange="auditToggleAll(this.checked)"></th>
+            <th style="width:155px">Mã câu</th>
+            <th style="width:120px">Phân loại</th>
+            <th style="width:85px">Điểm</th>
+            <th>Nội dung</th>
+            <th style="width:360px">Lỗi / Cảnh báo phát hiện</th>
+            <th style="width:70px">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </div>
 </section>
 
@@ -901,6 +979,7 @@ document.querySelectorAll(".ribbon-tabs button").forEach(b => b.onclick = () => 
   else if (lf.contentWindow) lf.contentWindow.postMessage("qbank-pause", location.origin);  // rời tab: dừng audio
   if (b.dataset.tab === "struct") renderStruct();
   if (b.dataset.tab === "stats") { loadStats(); loadDifficulty(); }
+  if (b.dataset.tab === "audit") initAuditTab();
   if (b.dataset.tab === "export") loadExport();
   if (b.dataset.tab === "grade") {  // nạp trang chấm bài lần đầu mở tab; mở lại thì cập nhật danh sách đề vừa xuất
     const gf = document.getElementById("gradeFrame");
@@ -3459,6 +3538,173 @@ for (const id of ["listenFrame", "gradeFrame", "qrTestFrame"]) {
   if (f) f.addEventListener("load", syncFramesTheme);
 }
 syncFramesTheme();
+
+// ---------- kiểm định cơ học (Rule-based Audit) ----------
+let AUDIT_ITEMS = [];
+const AUDIT_SEL = new Set();
+const AUDIT_ST_LABEL = { nhap: "Nháp", da_duyet: "Đã duyệt", ngung: "Ngưng dùng" };
+
+function initAuditTab() {
+  const cEl = $("#auditCourse");
+  if (!cEl) return;
+  const keepC = cEl.value;
+  cEl.innerHTML = `<option value="">Mọi học phần</option>` + TREE.courses.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  if (TREE.courses.some(c => String(c.id) === String(keepC))) cEl.value = keepC;
+  fillAuditTextbooks();
+}
+
+function fillAuditTextbooks() {
+  const cid = $("#auditCourse").value;
+  const tEl = $("#auditTextbook");
+  const keep = tEl.value;
+  const tbs = TREE.textbooks.filter(t => !cid || inCourse(t, cid));
+  tEl.innerHTML = `<option value="">Mọi giáo trình</option>` + tbs.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  tEl.value = tbs.some(t => String(t.id) === String(keep)) ? keep : "";
+  fillAuditChapters();
+}
+
+function fillAuditChapters() {
+  const tid = $("#auditTextbook").value;
+  const chEl = $("#auditChapter");
+  const keep = chEl.value;
+  const chs = TREE.chapters.filter(c => !tid || String(c.textbook_id) === String(tid));
+  chEl.innerHTML = `<option value="">Mọi chương</option>` + chs.map(c => `<option value="${c.id}">${esc(c.code)}${c.title ? " - " + esc(c.title) : ""}</option>`).join("");
+  chEl.value = chs.some(c => String(c.id) === String(keep)) ? keep : "";
+}
+
+async function runMechanicalAudit() {
+  const stMode = $("#auditStatusMode").value;
+  const statuses = stMode === "all" ? ["nhap", "da_duyet", "ngung"]
+    : stMode === "active" ? ["nhap", "da_duyet"]
+    : [stMode];
+  const fMode = $("#auditFilterMode").value;
+  const payload = {
+    course_id: $("#auditCourse").value ? Number($("#auditCourse").value) : null,
+    textbook_id: $("#auditTextbook").value ? Number($("#auditTextbook").value) : null,
+    chapter_id: $("#auditChapter").value ? Number($("#auditChapter").value) : null,
+    statuses,
+    check_links: $("#auditCheckLinks").checked,
+    require_ruby_sync: $("#auditRubySync").checked,
+    only_errors: fMode === "errors",
+    max_score: fMode === "veto" ? 55 : null,
+  };
+  const res = await postJson("/api/audit/mechanical", payload);
+  AUDIT_ITEMS = res.items || [];
+  AUDIT_SEL.clear();
+
+  const sumBox = $("#auditSummary");
+  sumBox.style.display = "grid";
+  sumBox.innerHTML = `
+    <div class="kpi"><div class="v">${res.scanned}</div><div class="l">Câu đã quét</div></div>
+    <div class="kpi"><div class="v">${res.flagged}</div><div class="l">Câu khớp bộ lọc</div></div>
+    <div class="kpi"><div class="v" style="color:var(--bad,#dc2626)">${res.error_questions}</div><div class="l">Câu có lỗi cứng (error)</div></div>
+    <div class="kpi"><div class="v" style="color:var(--warn,#d97706)">${res.vetoed_questions}</div><div class="l">Câu bị Veto (≤ 55đ)</div></div>
+  `;
+  $("#auditResultPanel").style.display = "block";
+  renderAuditTable();
+  toast(res.flagged ? `Phát hiện ${res.flagged} câu cần xem xét (trên ${res.scanned} câu đã quét)` : `Không phát hiện lỗi nào trên ${res.scanned} câu đã quét!`);
+}
+
+function renderAuditTable() {
+  const tbody = $("#auditTable tbody");
+  if (!AUDIT_ITEMS.length) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--mut)">Không có câu hỏi nào bị gắn cờ theo bộ lọc hiện tại.</td></tr>`;
+    $("#auditChkAll").checked = false;
+    auditUpdateSelInfo();
+    return;
+  }
+  tbody.innerHTML = AUDIT_ITEMS.map(it => {
+    const checked = AUDIT_SEL.has(it.id) ? "checked" : "";
+    const stCls = it.status === "da_duyet" ? "ok" : (it.status === "ngung" ? "bad" : "");
+    const scoreColor = it.final_score <= 55 ? "var(--bad,#dc2626)" : (it.final_score < 75 ? "var(--warn,#d97706)" : "var(--ok,#16a34a)");
+    const issueHtml = (it.issues || []).map(is => {
+      const isErr = is.severity === "error";
+      const badgeStyle = isErr
+        ? "background:#fee2e2;color:#b91c1c;border:1px solid #fecaca"
+        : "background:#fef3c7;color:#b45309;border:1px solid #fde68a";
+      return `<div style="margin-bottom:4px;font-size:12px;line-height:1.35">
+        <span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;${badgeStyle}">${esc(is.severity)}:${esc(is.rule)}</span>
+        <span style="color:var(--mut)">[${esc(is.field)}]</span> ${esc(is.message)}
+      </div>`;
+    }).join("");
+    return `<tr>
+      <td><input type="checkbox" ${checked} onchange="auditToggleRow(${it.id}, this.checked)"></td>
+      <td>
+        <div style="font-weight:600;font-family:monospace;font-size:12px">${esc(it.code)}</div>
+        <span class="pill ${stCls}" style="margin-top:3px;display:inline-block">${esc(AUDIT_ST_LABEL[it.status] || it.status)}</span>
+      </td>
+      <td style="font-size:12px">
+        <div>${esc(it.chapter_code)}</div>
+        <div style="color:var(--mut)">${esc(it.qtype)}${it.task ? " · " + esc(it.task) : ""}</div>
+      </td>
+      <td>
+        <div style="font-weight:700;color:${scoreColor}">${it.final_score}đ (${esc(it.grade)})</div>
+        ${it.vetoed ? `<span style="font-size:11px;color:#b91c1c;font-weight:600">VETO</span>` : ""}
+      </td>
+      <td style="font-size:13px;max-width:340px">${renderRich(it.content)}</td>
+      <td>${issueHtml}</td>
+      <td><button class="g" style="padding:4px 8px;font-size:12px" onclick="auditEditQuestion(${it.id})">Sửa</button></td>
+    </tr>`;
+  }).join("");
+  $("#auditChkAll").checked = AUDIT_ITEMS.length > 0 && AUDIT_ITEMS.every(it => AUDIT_SEL.has(it.id));
+  auditUpdateSelInfo();
+}
+
+function auditUpdateSelInfo() {
+  $("#auditSelInfo").textContent = AUDIT_SEL.size ? `Đã chọn ${AUDIT_SEL.size} / ${AUDIT_ITEMS.length} câu` : `Chưa chọn câu nào (${AUDIT_ITEMS.length} câu trong danh sách)`;
+}
+
+function auditToggleRow(id, checked) {
+  if (checked) AUDIT_SEL.add(id); else AUDIT_SEL.delete(id);
+  $("#auditChkAll").checked = AUDIT_ITEMS.length > 0 && AUDIT_ITEMS.every(it => AUDIT_SEL.has(it.id));
+  auditUpdateSelInfo();
+}
+
+function auditToggleAll(checked) {
+  AUDIT_SEL.clear();
+  if (checked) AUDIT_ITEMS.forEach(it => AUDIT_SEL.add(it.id));
+  renderAuditTable();
+}
+
+function auditSelectErrors() {
+  AUDIT_SEL.clear();
+  AUDIT_ITEMS.filter(it => it.error_count > 0).forEach(it => AUDIT_SEL.add(it.id));
+  renderAuditTable();
+}
+
+function auditSelectVeto() {
+  AUDIT_SEL.clear();
+  AUDIT_ITEMS.filter(it => it.vetoed || it.final_score <= 55).forEach(it => AUDIT_SEL.add(it.id));
+  renderAuditTable();
+}
+
+function auditClearSel() {
+  AUDIT_SEL.clear();
+  renderAuditTable();
+}
+
+function auditEditQuestion(id) {
+  document.querySelector('.ribbon-tabs button[data-tab="bank"]')?.click();
+  editQ(id);
+}
+
+async function auditDeactivateSelected() {
+  const ids = [...AUDIT_SEL];
+  if (!ids.length) { toast("Chưa chọn câu nào để chuyển Ngưng dùng", true); return; }
+  if (!confirm(`Chuyển ${ids.length} câu đã chọn sang trạng thái "Ngưng dùng"?\nCác câu này sẽ không được bốc vào đề thi nữa.`)) return;
+  const r = await postJson("/api/questions/status", { ids, status: "ngung" });
+  toast(`Đã chuyển ${r.updated} câu sang Ngưng dùng`);
+  const stMode = $("#auditStatusMode").value;
+  if (stMode !== "all") {
+    const idSet = new Set(ids);
+    AUDIT_ITEMS = AUDIT_ITEMS.filter(it => !idSet.has(it.id));
+  } else {
+    AUDIT_ITEMS.forEach(it => { if (AUDIT_SEL.has(it.id)) it.status = "ngung"; });
+  }
+  AUDIT_SEL.clear();
+  renderAuditTable();
+  loadQuestions();
+}
 </script>
 </body>
 </html>

@@ -107,7 +107,6 @@ BUILTIN_TASKS = [
     ("np-sapxep", "nguphap", "文の組み立て – Sắp xếp câu (★)", "TN", ""),
     ("np-doanvan", "nguphap", "文章の文法 – Ngữ pháp trong đoạn văn", "TN", ""),
     ("np-timloi", "nguphap", "Tìm lỗi sai", "TN", ""),
-    ("np-dien", "nguphap", "Điền ngữ pháp / trợ từ", "DT", ""),
     ("np-dungsai", "nguphap", "Phán đoán câu đúng / sai", "DS", ""),
     ("ht-dap", "hoithoai", "Chọn câu đáp phù hợp", "TN", ""),
     ("doc-noidung", "doc", "内容理解 – Hiểu nội dung", "TN", ""),
@@ -234,7 +233,7 @@ def guess_task(qtype, content, options, tags="", passage="", textbook="", has_au
             return "viet-vietlai"
         return "viet-traloi"
     if qtype == "DT":
-        return "doc-dien" if passage else "np-dien"
+        return "doc-dien" if passage else "doc-dien"
     if qtype == "DS":
         return "doc-dungsai" if passage else "np-dungsai"
     # TN
@@ -768,7 +767,7 @@ def passage_code(chapter_id):
     r = q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
              FROM chapters ch JOIN textbooks t ON t.id=ch.textbook_id
              WHERE ch.id=?""", (chapter_id,), True)[0]
-    co = textbook_course(r["tid"])
+    co = chapter_course(r["tid"], r["tcode"], r["chcode"])
     hp = co["code"] or f"HP{co['id']}"
     gt = r["tcode"] or f"GT{r['tid']}"
     prefix = re.sub(r"\s+", "_", f"{hp}-{gt}-{r['chcode']}")
@@ -889,6 +888,37 @@ def textbook_course(textbook_id):
     r = q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
              WHERE ct.textbook_id=? ORDER BY co.id LIMIT 1""", (int(textbook_id),), True)
     return r[0] if r else {"id": 0, "code": ""}
+
+
+def _infer_target_course_code(tcode, chcode):
+    """Suy luận mã học phần mục tiêu (TN1..TN5) theo lộ trình đào tạo khi giáo trình gắn nhiều học phần."""
+    tc = str(tcode or "").strip().upper()
+    cc = str(chcode or "").strip().upper()
+    m = re.search(r"(\d+)$", cc)
+    num = int(m.group(1)) if m else 0
+    if tc == "MN1":
+        return "TN1"
+    if tc == "MN2":
+        return "TN3" if num >= 37 else "TN2"
+    if tc == "TRY3":
+        # TRY31..TRY34 (ch.1-2), TRY35..TRY39 (ch.3-5.1), TRY310..TRY312 (ch.5.2-6.2) -> TN4; TRY313+ (ch.7.1+) -> TN5
+        return "TN5" if num >= 313 else "TN4"
+    if tc == "TG3":
+        return "TN5" if num >= 7 else "TN4"
+    if tc == "KJN3":
+        return "TN5" if num >= 4 else "TN4"
+    return ""
+
+
+def chapter_course(textbook_id, tcode="", chcode=""):
+    """Xác định học phần đại diện của một chương cụ thể (ưu tiên học phần theo lộ trình nếu giáo trình dùng chung)."""
+    target = _infer_target_course_code(tcode, chcode)
+    if target:
+        r = q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
+                 WHERE ct.textbook_id=? AND UPPER(co.code)=? LIMIT 1""", (int(textbook_id), target), True)
+        if r:
+            return r[0]
+    return textbook_course(textbook_id)
 
 
 def ensure_chapter(courses, textbook, code, title=""):
@@ -1268,7 +1298,7 @@ def make_code(question_id_or_none, chapter_id=None):
     r = q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
              FROM chapters ch JOIN textbooks t ON t.id=ch.textbook_id
              WHERE ch.id=?""", (chapter_id,), True)[0]
-    co = textbook_course(r["tid"])
+    co = chapter_course(r["tid"], r["tcode"], r["chcode"])
     hp = co["code"] or f"HP{co['id']}"
     gt = r["tcode"] or f"GT{r['tid']}"
     prefix = re.sub(r"\s+", "_", f"{hp}-{gt}-{r['chcode']}")
@@ -2525,7 +2555,6 @@ IMPORT_EXAMPLES = [
     ("B01", "Thư viện được xây dựng năm 1990.", "A", "TN", "2", "Thư viện trường được xây dựng năm 1990 và mở rộng năm 2015.", "", "", "", "CLO2", "tfng", "", "doc-tfng"),
     ("B01", "Đoạn 1\nA. Lợi ích của thư viện\nB. Lịch sử xây dựng\nC. Cách mượn sách", "A", "TN", "2", "Đoạn 1: Nhiều sinh viên chọn học ở thư viện vì yên tĩnh.\nĐoạn 2: Thư viện có nhiều sách mới.", "", "", "", "CLO2", "noitieude", "", "doc-tieude"),
     ("B02", "Vị trí 1 trên sơ đồ tim", "động mạch chủ", "DT", "1", "", "", "", "", "CLO1", "ghinhan", "", "doc-ghinhan"),
-    ("B02", "学校の___", "がっこう", "DT", "1", "", "", "", "", "CLO1", "", "", "np-dien"),
     ("B02", "Thư viện có ___ tầng.", "ba|3", "DT", "1", "", "", "", "", "CLO1", "", "2", "doc-dien"),
     ("B02", "女{おんな}の人{ひと}は これから どこへ 行{い}きますか。\nA. 1かい\nB. 2かい\nC. 3かい\nD. 4かい", "B", "TN", "1", "", "くつうりば = quầy giày dép", "[3] デパートで 女{おんな}の人{ひと}と 店員{てんいん}が はなしています。\n[1] すみません、くつうりばは どこですか。\n[2] 2階{かい}に なりました。", "[3] Ở cửa hàng, người phụ nữ và nhân viên đang nói chuyện.\n[1] Xin lỗi, quầy giày ở đâu?\n[2] Đã chuyển xuống tầng 2.", "CLO1", "", "", "nghe-kadai"),
     ("B02", "A: どこへ行きますか。\nB: 駅へ行きます。\n\nこの会話の続きを書いてください。", "", "TL", "3", "", "会話の内容と文法の正確さ", "", "", "CLO3", "", "", "viet-traloi"),
@@ -4344,6 +4373,92 @@ import atexit
 atexit.register(qr_tunnel_stop)
 
 
+def mechanical_audit(body):
+    """Chạy audit cơ học (không dùng AI) trên tập câu hỏi theo bộ lọc bằng score_question + audit_question_rules."""
+    from quality_score import score_question
+
+    sql, args = QUESTION_SQL + " WHERE 1=1", []
+    if body.get("chapter_id"):
+        sql += " AND qs.chapter_id=?"; args.append(int(body["chapter_id"]))
+    if body.get("textbook_id"):
+        sql += " AND t.id=?"; args.append(int(body["textbook_id"]))
+    if body.get("course_id"):
+        sql += " AND EXISTS (SELECT 1 FROM course_textbooks ct WHERE ct.textbook_id = t.id AND ct.course_id = ?)"
+        args.append(int(body["course_id"]))
+
+    raw_statuses = body.get("statuses")
+    if isinstance(raw_statuses, list) and raw_statuses:
+        statuses = [str(s) for s in raw_statuses if str(s) in STATUSES]
+    else:
+        statuses = ["nhap", "da_duyet"]
+    if statuses:
+        sql += f" AND qs.status IN ({','.join('?' * len(statuses))})"
+        args += statuses
+
+    sql += " ORDER BY t.name, ch.code, qs.bloom, qs.id"
+    rows = q(sql, args, fetch=True)
+
+    require_ruby_sync = bool(body.get("require_ruby_sync", False))
+    check_links = bool(body.get("check_links", True))
+    only_errors = bool(body.get("only_errors", False))
+    max_score_raw = body.get("max_score")
+    max_score = int(max_score_raw) if max_score_raw not in (None, "") else None
+
+    flagged = []
+    error_questions = 0
+    vetoed_questions = 0
+    for r in rows:
+        item = row_to_api(r)
+        res = score_question(
+            item,
+            require_ruby_sync=require_ruby_sync,
+            check_links=check_links,
+        )
+        issues = res["issues"]
+        err_cnt = sum(1 for i in issues if i.get("severity") == "error")
+        warn_cnt = sum(1 for i in issues if i.get("severity") == "warning")
+        if err_cnt > 0:
+            error_questions += 1
+        if res["vetoed"]:
+            vetoed_questions += 1
+
+        if only_errors:
+            keep = err_cnt > 0
+        elif max_score is not None:
+            keep = res["final_score"] <= max_score or err_cnt > 0
+        else:
+            keep = len(issues) > 0 or res["vetoed"]
+        if not keep:
+            continue
+
+        flagged.append({
+            "id": item["id"],
+            "code": item["code"],
+            "chapter_id": item["chapter_id"],
+            "chapter_code": item.get("chapter_code", ""),
+            "chapter_label": item.get("chapter_label", ""),
+            "qtype": item.get("qtype", ""),
+            "task": item.get("task", ""),
+            "status": item.get("status", ""),
+            "content": item.get("content", ""),
+            "final_score": res["final_score"],
+            "grade": res["grade"],
+            "vetoed": res["vetoed"],
+            "error_count": err_cnt,
+            "warning_count": warn_cnt,
+            "issues": issues,
+        })
+
+    flagged.sort(key=lambda x: (0 if x["error_count"] > 0 else 1, x["final_score"], x["id"]))
+    return {
+        "scanned": len(rows),
+        "flagged": len(flagged),
+        "error_questions": error_questions,
+        "vetoed_questions": vetoed_questions,
+        "items": flagged,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QBank/2.0"
 
@@ -4807,6 +4922,8 @@ class Handler(BaseHTTPRequestHandler):
                 cur = conn.execute(f"UPDATE questions SET status=? WHERE id IN ({','.join('?' * len(ids))})", [status] + ids)
                 conn.commit()
                 return self._json(200, {"updated": cur.rowcount})
+        if p == "/api/audit/mechanical":  # chạy audit cơ học (không dùng AI) để lọc câu lỗi
+            return self._json(200, mechanical_audit(self._json_body()))
         if p == "/api/item-analysis":  # phân tích câu hỏi từ bảng điểm (file .csv, .xlsx hoặc dữ liệu dán)
             raw = self._raw()
             res = item_analysis([read_table_text(raw)])

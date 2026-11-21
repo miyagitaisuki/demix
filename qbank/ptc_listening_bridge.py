@@ -28,10 +28,14 @@ import importlib.util as _ilu  # noqa: E402
 
 
 def _load_textts_client_cls():
+    cached = sys.modules.get("textts_ptc_client")
+    if cached is not None and hasattr(cached, "TexttsClient"):
+        return cached.TexttsClient
     spec = _ilu.spec_from_file_location("textts_ptc_client", _TEXTTS_TOOLS_DIR / "ptc_client.py")
     if spec is None or spec.loader is None:
         raise ImportError(f"Không tìm thấy {_TEXTTS_TOOLS_DIR / 'ptc_client.py'}")
     mod = _ilu.module_from_spec(spec)
+    sys.modules["textts_ptc_client"] = mod
     spec.loader.exec_module(mod)
     return mod.TexttsClient
 
@@ -44,6 +48,9 @@ DEFAULT_JLPT_ROLES: dict[str, dict[str, str]] = {
 
 _RE_QBANK_RUBY = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
 _RE_TEXTTS_RUBY = re.compile(r"([\u4E00-\u9FFF々ヶ]+)\{([^{}|]+)\}")
+_RE_ROLE_LINE = re.compile(r"^\[(\d+)\]\s(.*)$")
+_JP_CHAR = r"[\u3041-\u3096\u30A1-\u30FA\u30FC\u4E00-\u9FFF]"
+_RE_JP_SPACE = re.compile(rf"({_JP_CHAR})([ \u3000]+)({_JP_CHAR})")
 
 
 def qbank_ruby_to_textts(text: str) -> str:
@@ -56,23 +63,66 @@ def textts_ruby_to_qbank(text: str) -> str:
     return _RE_TEXTTS_RUBY.sub(r"{\1|\2}", text)
 
 
+def validate_listening_item(item: dict[str, Any]) -> list[str]:
+    """Kiểm tra tiền kì (pre-flight) quy chuẩn câu nghe JLPT trước khi gọi TTS."""
+    errors: list[str] = []
+    task = str(item.get("task") or "").strip()
+    opts = item.get("options") or []
+    ans = str(item.get("answer") or "").strip().upper()
+    if task == "nghe-sokuji":
+        if len(opts) != 3:
+            errors.append(f"task='nghe-sokuji' bắt buộc đúng 3 lựa chọn (hiện có {len(opts)})")
+        if ans not in ("A", "B", "C"):
+            errors.append(f"task='nghe-sokuji' phải có answer thuộc A/B/C (nhận {ans!r})")
+    elif task.startswith("nghe-"):
+        if len(opts) != 4:
+            errors.append(f"task={task!r} bắt buộc đúng 4 lựa chọn (hiện có {len(opts)})")
+        if ans not in ("A", "B", "C", "D"):
+            errors.append(f"task={task!r} phải có answer thuộc A/B/C/D (nhận {ans!r})")
+
+    raw_script = str(item.get("script") or "").strip()
+    if not raw_script:
+        errors.append("Thiếu 'script' để tạo audio")
+        return errors
+
+    lines = [ln.strip() for ln in raw_script.splitlines() if ln.strip()]
+    non_pause = [ln for ln in lines if not ln.startswith("[pause=")]
+    if not non_pause or not non_pause[0].startswith("[0] "):
+        errors.append("Dòng thoại đầu tiên của script bắt buộc phải là vai dẫn '[0] '")
+
+    for idx, ln in enumerate(non_pause, 1):
+        m = _RE_ROLE_LINE.match(ln)
+        if not m:
+            errors.append(f"Dòng thoại {idx} thiếu thẻ vai '[N] ': {ln[:40]!r}")
+            continue
+        body_no_ruby = _RE_TEXTTS_RUBY.sub(r"\1", _RE_QBANK_RUBY.sub(r"\1", m.group(2)))
+        if "\u3000" in body_no_ruby or _RE_JP_SPACE.search(body_no_ruby):
+            errors.append(f"Dòng thoại {idx} chứa dấu cách tách từ tiếng Nhật: {ln[:40]!r}")
+
+    return errors
+
+
 def create_listening_question(
     item: dict[str, Any],
     *,
     qb: QBankClient | None = None,
     tts: Any = None,
     check_script: bool = True,
+    check_duplicates: bool = False,
     auto_qc: bool = True,
+    auto_heal: bool = True,
 ) -> dict[str, Any]:
-    """Tạo trọn vẹn 1 câu nghe JLPT: textts audio (AivisSpeech) -> QBank question -> attach_audio/image."""
+    """Tạo trọn vẹn 1 câu nghe JLPT: pre-flight -> textts audio (AivisSpeech) -> QBank question -> attach_audio/image."""
     qb = qb or QBankClient()
     if tts is None:
         TexttsClient = _load_textts_client_cls()
         tts = TexttsClient()
 
+    preflight_errors = validate_listening_item(item)
+    if preflight_errors:
+        raise ValueError(f"Câu nghe không đạt pre-flight JLPT: {preflight_errors}")
+
     raw_script = str(item.get("script") or "").strip()
-    if not raw_script:
-        raise ValueError("Thiếu 'script' để tạo audio")
     tts_script = qbank_ruby_to_textts(raw_script)
 
     # Chuẩn bị transcript cho QBank nếu người gọi chưa truyền riêng
@@ -98,6 +148,20 @@ def create_listening_question(
     rule_errors = [i for i in audit_question_rules(q_payload) if i["severity"] == "error"]
     if rule_errors:
         raise ValueError(f"Câu hỏi vi phạm rule cứng JLPT: {rule_errors}")
+
+    if check_duplicates:
+        dup_res = qb.check_duplicates([{
+            "chapter_id": q_payload["chapter_id"],
+            "qtype": q_payload["qtype"],
+            "task": q_payload["task"],
+            "content": q_payload["content"],
+            "options": q_payload["options"],
+            "answer": q_payload["answer"],
+            "transcript": q_payload["transcript"],
+        }])
+        first_dup = (dup_res.get("results") or [{}])[0]
+        if first_dup.get("status") not in (None, "mới") or first_dup.get("violations"):
+            raise ValueError(f"Câu hỏi bị trùng hoặc vi phạm check_duplicates: {first_dup}")
 
     level = item.get("level")
     if check_script:
@@ -126,6 +190,7 @@ def create_listening_question(
         except Exception:
             mp3_path = None
 
+    healed_info: dict[str, Any] | None = None
     if not mp3_path:
         audio_res = tts.create_audio(
             title=item.get("audio_title") or det_name,
@@ -140,6 +205,23 @@ def create_listening_question(
             engine="aivis",
         )
         mp3_path = (audio_res.get("files") or {}).get("audio")
+        if auto_qc and auto_heal and (audio_res.get("qc") or {}).get("suspicious"):
+            healed_info = auto_heal_readings(tts_script, audio_res.get("qc"), tts=tts, apply=True)
+            if healed_info.get("applied"):
+                healed_name = f"{det_name}_healed"
+                audio_res = tts.create_audio(
+                    title=item.get("audio_title") or healed_name,
+                    filename=healed_name,
+                    script=tts_script,
+                    roles=roles,
+                    level=level,
+                    slow=False,
+                    srt=False,
+                    worksheet=False,
+                    auto_qc=auto_qc,
+                    engine="aivis",
+                )
+                mp3_path = (audio_res.get("files") or {}).get("audio") or mp3_path
     if not mp3_path:
         raise RuntimeError(f"textts không trả về đường dẫn audio: {audio_res}")
 
@@ -149,9 +231,9 @@ def create_listening_question(
 
     image_path = item.get("image_path")
     if image_path:
-        qb.call("attach_image", question_id=qid, file_path=image_path, target="question")
+        qb.call("attach_image", question_id=qid, file_path=image_path, target="question", replace=True)
 
-    return {
+    out: dict[str, Any] = {
         "id": qid,
         "code": q_res.get("code"),
         "audio": mp3_path,
@@ -160,6 +242,9 @@ def create_listening_question(
         "duration_s": audio_res.get("duration_s"),
         "qc": audio_res.get("qc"),
     }
+    if healed_info is not None:
+        out["healed"] = healed_info
+    return out
 
 
 def create_listening_batch(
@@ -168,7 +253,9 @@ def create_listening_batch(
     qb: QBankClient | None = None,
     tts: Any = None,
     check_script: bool = True,
+    check_duplicates: bool = True,
     auto_qc: bool = True,
+    auto_heal: bool = True,
 ) -> dict[str, Any]:
     """Tạo hàng loạt câu nghe JLPT và gom báo cáo kết quả + cảnh báo QC phát âm."""
     qb = qb or QBankClient()
@@ -182,7 +269,13 @@ def create_listening_batch(
     for idx, item in enumerate(items):
         try:
             res = create_listening_question(
-                item, qb=qb, tts=tts, check_script=check_script, auto_qc=auto_qc
+                item,
+                qb=qb,
+                tts=tts,
+                check_script=check_script,
+                check_duplicates=check_duplicates,
+                auto_qc=auto_qc,
+                auto_heal=auto_heal,
             )
             created.append(res)
         except Exception as exc:

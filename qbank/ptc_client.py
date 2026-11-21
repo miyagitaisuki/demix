@@ -21,15 +21,39 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import mcp_server  # noqa: E402
-from mcp_server import ApiError  # noqa: F401
+import importlib.util as _ilu  # noqa: E402
+
+
+def _load_local_mcp_server():
+    mod = sys.modules.get("qbank_mcp_server")
+    if mod is not None:
+        return mod
+    existing = sys.modules.get("mcp_server")
+    if existing is not None and hasattr(existing, "ApiError") and hasattr(existing, "TOOL_BY_NAME"):
+        sys.modules["qbank_mcp_server"] = existing
+        return existing
+    spec = _ilu.spec_from_file_location("qbank_mcp_server", _HERE / "mcp_server.py")
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Không tìm thấy {_HERE / 'mcp_server.py'}")
+    mod = _ilu.module_from_spec(spec)
+    sys.modules["qbank_mcp_server"] = mod
+    sys.modules.setdefault("mcp_server", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mcp_server = _load_local_mcp_server()
+ApiError = mcp_server.ApiError
 
 # Các quy tắc kiểm định cứng theo chuẩn biên soạn JLPT
 LINGUISTIC_TERMS = (
     "主語", "目的語", "修飾語", "品詞", "活用形",
     "機能語", "受け手", "話し手", "反対語",
+    "修飾", "終助詞", "敬体", "常体", "媒介", "同義語",
+    "違いは何ですか", "文法の誤り", "文法的に正しい", "文法的に誤っている",
+    "説明しなさい", "なぜですか",
 )
-AMBIGUOUS_PRONOUNS = ("私", "彼", "彼女", "筆者")
+AMBIGUOUS_PRONOUNS = ("私", "彼", "彼女", "筆者", "その人", "この人", "あの人")
 
 # Khoảng trắng thường hoặc full-width nằm giữa 2 ký tự tiếng Nhật (kana/kanji/chouonpu)
 _JP_CHAR = r"[\u3041-\u3096\u30A1-\u30FA\u30FC\u4E00-\u9FFF]"
@@ -39,8 +63,34 @@ _RE_KANJI = re.compile(r"[\u4E00-\u9FFF]")
 _RE_BLANK = re.compile(r"_{3,}|＿{3,}")
 _RE_MD_BOLD = re.compile(r"\*\*[^*]+\*\*")
 _RE_OPT_PREFIX = re.compile(r"^[A-Ea-e][\.．\)]\s+")
-_RE_UNDERLINE_OR_BRACKET = re.compile(r"<u>(.*?)</u>|「(.*?)」")
+_RE_UNDERLINE_OR_BRACKET = re.compile(r"<u>(.*?)</u>|「(.*?)」|【(.*?)】")
 _POSITION_DEPENDENT_OPTS = ("すべて正しい", "どちらも正しい", "どれでもない")
+
+
+def infer_course_code(textbook_code: str, chapter_code: str, default_course_code: str = "") -> str:
+    """Suy luận mã học phần mục tiêu (TN1..TN5) theo đúng lộ trình đào tạo cho từng chương.
+
+    - MN1 (Bài 1–18): TN1
+    - MN2 (Bài 19–36): TN2; (Bài 37–50): TN3
+    - TRY3 (TRY31..TRY312 = Ch.1-1..6-2): TN4; (TRY313+ = Ch.6-3/7-1+): TN5
+    - TG3 (B01..B06): TN4; (B07+): TN5
+    - KJN3 (SM01..SM03 = Tuần 1..3): TN4; (SM04+ = Tuần 4+): TN5
+    """
+    tc = str(textbook_code or "").strip().upper()
+    cc = str(chapter_code or "").strip().upper()
+    m = re.search(r"(\d+)$", cc)
+    num = int(m.group(1)) if m else 0
+    if tc == "MN1":
+        return "TN1"
+    if tc == "MN2":
+        return "TN3" if num >= 37 else "TN2"
+    if tc == "TRY3":
+        return "TN5" if num >= 313 else "TN4"
+    if tc == "TG3":
+        return "TN5" if num >= 7 else "TN4"
+    if tc == "KJN3":
+        return "TN5" if num >= 4 else "TN4"
+    return str(default_course_code or "").strip()
 
 
 class QBankClient:
@@ -172,19 +222,23 @@ class QBankClient:
             payload["status"] = status
             if payload.get("audio_script"):
                 payload["audio_engine"] = "aivis"
-            return idx, self.call("create_question", **payload)
+            res = self.call("create_question", **payload)
+            if isinstance(res, dict):
+                res["index"] = idx
+            return idx, res
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(_submit, i, item) for i, item in enumerate(items)]
+            fut_to_idx = {pool.submit(_submit, i, item): i for i, item in enumerate(items)}
             ordered: dict[int, dict[str, Any]] = {}
-            for fut in as_completed(futs):
+            for fut in as_completed(fut_to_idx):
                 try:
                     idx, res = fut.result()
                     ordered[idx] = res
                 except Exception as exc:
-                    errors.append({"error": str(exc)})
+                    errors.append({"error": str(exc), "index": fut_to_idx[fut]})
             for i in sorted(ordered):
                 created.append(ordered[i])
+        errors.sort(key=lambda e: int(e.get("index", 0)))
         return {"created": created, "errors": errors}
 
     def attach_audio(
@@ -209,8 +263,19 @@ class QBankClient:
     def update_question(self, question_id: int, dry_run: bool = True, confirm: bool = False, **fields: Any) -> dict[str, Any]:
         return self.call("update_question", question_id=question_id, dry_run=dry_run, confirm=confirm, **fields)
 
-    def set_status(self, ids: list[int], status: str, dry_run: bool = True) -> dict[str, Any]:
-        return self.call("set_status", ids=ids, status=status, dry_run=dry_run)
+    def set_status(self, ids: list[int], status: str, dry_run: bool = True, batch_size: int = 200) -> dict[str, Any]:
+        if len(ids) <= batch_size:
+            return self.call("set_status", ids=ids, status=status, dry_run=dry_run)
+        chunks = [ids[i : i + batch_size] for i in range(0, len(ids), batch_size)]
+        results = [self.call("set_status", ids=c, status=status, dry_run=dry_run) for c in chunks]
+        return {
+            "ok": all(r.get("ok", True) for r in results if isinstance(r, dict)),
+            "dry_run": dry_run,
+            "status": status,
+            "batches": len(results),
+            "total_ids": len(ids),
+            "results": results,
+        }
 
     def create_exam(self, **kwargs: Any) -> dict[str, Any]:
         kwargs.setdefault("dry_run", True)
@@ -338,7 +403,7 @@ def audit_question_rules(
     if task == "kanji-doc":
         content_raw = str(question.get("content") or "")
         for m in _RE_UNDERLINE_OR_BRACKET.finditer(content_raw):
-            target_span = m.group(1) or m.group(2) or ""
+            target_span = next((g for g in m.groups() if g), "")
             if _RE_RUBY.search(target_span):
                 issues.append({
                     "rule": "kanji_doc_leak",
@@ -347,19 +412,25 @@ def audit_question_rules(
                     "message": f"Lộ đáp án furigana trong từ đang hỏi của kanji-doc: {target_span}",
                 })
 
-    # Kiểm tra đồng bộ furigana cho N5/N4
-    if require_ruby_sync and task not in ("kanji-doc", "kanji-viet"):
-        content_raw = str(question.get("content") or "")
-        if _RE_RUBY.search(content_raw):
-            for fname, raw in text_fields:
-                if fname == "passage" or fname.startswith("option_"):
-                    if _extract_unannotated_kanji(raw):
-                        issues.append({
-                            "rule": "furigana_sync",
-                            "severity": "warning",
-                            "field": fname,
-                            "message": "content đã gắn furigana nhưng trường này vẫn còn Kanji chưa gắn {漢字|かな}",
-                        })
+    # Kiểm tra đồng bộ furigana cho N5/N4: content, passage và options đều phải gắn {漢字|かな}
+    # (bỏ qua từ đang hỏi nằm trong <u>...</u>/「」 của kanji-doc, và options của kanji-viet/kanji-doc)
+    if require_ruby_sync:
+        for fname, raw in text_fields:
+            if fname == "transcript":
+                continue
+            if fname.startswith("option_") and task in ("kanji-doc", "kanji-viet"):
+                continue
+            target = raw
+            if task in ("kanji-doc", "kanji-viet") and fname == "content":
+                target = _RE_UNDERLINE_OR_BRACKET.sub("", raw)
+            extra = _extract_unannotated_kanji(re.sub(r"</?u>", "", target))
+            if extra:
+                issues.append({
+                    "rule": "furigana_sync",
+                    "severity": "warning",
+                    "field": fname,
+                    "message": f"Còn Kanji chưa gắn {{漢字|かな}}: {''.join(sorted(extra))}",
+                })
 
     # Kiểm tra câu nghe thiếu vai dẫn [0] hoặc thiếu liên kết media/passage
     if task.startswith("nghe-"):
@@ -633,13 +704,16 @@ def shuffle_question_options(question: dict[str, Any], target_letter: str | None
     return q
 
 
-def balance_batch_answers(items: list[dict[str, Any]], *, seed: int = 42) -> list[dict[str, Any]]:
-    """Phân bổ đều vị trí đáp án đúng (A/B/C/D...) cho cả lô câu hỏi TN."""
+def balance_batch_answers(items: list[dict[str, Any]], *, seed: int = 42, lock_tasks: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Phân bổ đều vị trí đáp án đúng (A/B/C/D...) cho cả lô câu hỏi TN.
+
+    ``lock_tasks``: các mã dạng bài không bị đảo phương án (vd ``("np-sapxep",)`` khi lời giải ghi theo chữ cái).
+    """
     rng = random.Random(seed)
     out: list[dict[str, Any]] = []
     counter = 0
     for item in items:
-        if _can_shuffle_tn(item):
+        if str(item.get("task") or "") not in lock_tasks and _can_shuffle_tn(item):
             n = len(item["options"])
             target = chr(ord("A") + (counter % n))
             counter += 1

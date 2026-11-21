@@ -224,3 +224,72 @@ def test_auto_heal_readings_and_scope_ingest(monkeypatch):
     assert seen["dry_run"] is True and seen["textbook_id"] == 1
 
 
+
+def test_audit_forbidden_phrase_and_ruby_sync_strict():
+    q = {"qtype": "TN", "task": "np-chon", "content": "{駅|えき}の学校はどこですか。なぜですか。",
+         "options": ["{右|みぎ}", "{左|ひだり}", "{前|まえ}", "後ろ"], "answer": "A"}
+    rules = {i["rule"] for i in ptc_client.audit_question_rules(q, require_ruby_sync=True)}
+    assert "linguistic_term" in rules and "furigana_sync" in rules
+
+
+def test_audit_kanji_doc_target_exempt_from_ruby_sync():
+    q = {"qtype": "TN", "task": "kanji-doc", "content": "{駅|えき}の<u>近く</u>に{銀行|ぎんこう}があります。",
+         "options": ["ちかく", "とおく", "ちがく", "ちかい"], "answer": "A"}
+    rules = {i["rule"] for i in ptc_client.audit_question_rules(q, require_ruby_sync=True)}
+    assert "furigana_sync" not in rules
+
+
+def test_balance_batch_answers_lock_tasks():
+    q = {"qtype": "TN", "task": "np-sapxep", "content": "＿＿＿ ＿＿＿ ★ ＿＿＿",
+         "options": ["あ", "い", "う", "え"], "answer": "C"}
+    out = ptc_client.balance_batch_answers([q], lock_tasks=("np-sapxep",))
+    assert out[0]["options"] == q["options"] and out[0]["answer"] == "C"
+
+
+def test_infer_course_code_and_bracket_kanji_doc():
+    assert ptc_client.infer_course_code("MN1", "B08") == "TN1"
+    assert ptc_client.infer_course_code("MN2", "B26") == "TN2"
+    assert ptc_client.infer_course_code("MN2", "B37") == "TN3"
+    assert ptc_client.infer_course_code("TRY3", "TRY312") == "TN4"
+    assert ptc_client.infer_course_code("TRY3", "TRY313") == "TN5"
+    assert ptc_client.infer_course_code("TG3", "B06") == "TN4"
+    assert ptc_client.infer_course_code("TG3", "B07") == "TN5"
+    assert ptc_client.infer_course_code("KJN3", "SM03") == "TN4"
+    assert ptc_client.infer_course_code("KJN3", "SM04") == "TN5"
+
+    q_ok = {"qtype": "TN", "task": "kanji-doc", "content": "{雨|あめ}で【外出】をやめた。",
+            "options": ["がいしゅつ", "がいしゅう", "げしゅつ", "がいじゅつ"], "answer": "A"}
+    assert {i["rule"] for i in ptc_client.audit_question_rules(q_ok, require_ruby_sync=True)} == set()
+
+    q_leak = {"qtype": "TN", "task": "kanji-doc", "content": "{雨|あめ}で【{外出|がいしゅつ}】をやめた。",
+              "options": ["がいしゅつ", "がいしゅう", "げしゅつ", "がいじゅつ"], "answer": "A"}
+    assert "kanji_doc_leak" in {i["rule"] for i in ptc_client.audit_question_rules(q_leak, require_ruby_sync=True)}
+
+
+def test_validate_listening_item_and_cross_import():
+    import ptc_listening_bridge as bridge
+
+    # Nạp đồng thời QBankClient và TexttsClient không bị xung đột sys.modules["mcp_server"]
+    TexttsClient = bridge._load_textts_client_cls()
+    assert TexttsClient is not None
+
+    bad_sokuji = {
+        "task": "nghe-sokuji",
+        "options": ["1", "2", "3", "4"],
+        "answer": "D",
+        "script": "[1] こんにちは。\n[2] こんにちは　元気ですか。",
+    }
+    errs = bridge.validate_listening_item(bad_sokuji)
+    assert any("3 lựa chọn" in e for e in errs)
+    assert any("vai dẫn '[0] '" in e for e in errs)
+    assert any("dấu cách tách từ" in e for e in errs)
+
+    good_sokuji = {
+        "task": "nghe-sokuji",
+        "options": ["ええ、ぜひ。", "はい、そうです。", "いいえ、ちがいます。"],
+        "answer": "A",
+        "script": "[0] いちばんいいへんじはどれですか。\n[pause=600]\n[1] {写真|しゃしん}を{見|み}ますか。\n[0] 1。ええ、ぜひ。",
+    }
+    assert bridge.validate_listening_item(good_sokuji) == []
+
+

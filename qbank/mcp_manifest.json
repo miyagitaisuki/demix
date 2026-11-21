@@ -44,6 +44,7 @@
   "GET /api/update",
   "GET /api/v1/health",
   "GET /api/version",
+  "POST /api/audit/mechanical",
   "POST /api/chapters",
   "POST /api/chapters/(\\d+)/clear",
   "POST /api/chapters/import",

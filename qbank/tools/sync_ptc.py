@@ -19,6 +19,7 @@ SRC_DIR = Path(r"D:\AI\qbank\qbank")
 DST_DIR = Path(r"C:\Users\miyag\OneDrive - qnu.edu.vn\ADM\1 Nhật Bản học\QBank")
 
 FILES = [
+    "app.py",
     "mcp_manifest.json",
     "ptc_client.py",
     "ptc_listening_bridge.py",
@@ -27,9 +28,12 @@ FILES = [
     "quality_score.py",
     "assessment_analytics.py",
     "exam_psychometrics.py",
+    "mau_nhap/mau_nhap_cau_hoi.docx",
+    "mau_nhap/mau_nhap_cau_hoi.csv",
     "tools/sync_ptc.py",
     "workflows/generate_batch.py",
     "workflows/audit_bank_ai.py",
+    "tests/test_dang_bai.py",
     "tests/test_ptc_client.py",
     "tests/test_assessment_platform.py",
 ]
