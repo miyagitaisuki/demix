@@ -395,7 +395,10 @@ try {
   .upd-btn { margin-right:8px; display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); background:var(--surface); color:var(--ink-2); border-radius:6px; padding:4px 10px; font-size:13px; cursor:pointer; }
   .upd-btn:hover { border-color:var(--mut); }
   .upd-btn.has-update { background:var(--b-btn); border-color:var(--b-btn); color:#fff; font-weight:600; }
-  header.topbar nav.ribbon-tabs { margin-left:24px; overflow-x:auto; }
+  header.topbar nav.ribbon-tabs { margin-left:24px; overflow-x:auto; scrollbar-width:none; }
+  header.topbar nav.ribbon-tabs button { flex:none; white-space:nowrap; }
+  .upd-btn { flex:none; white-space:nowrap; }
+  :focus-visible { outline:2px solid var(--b); outline-offset:2px; }
   .rcollapse { border:0; background:none; color:var(--mut); padding:6px 9px; flex:none; }
   .rcollapse:hover { color:var(--b); background:var(--bg-active); }
   .rcollapse i { transition:transform .15s; }
