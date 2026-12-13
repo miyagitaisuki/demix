@@ -58,6 +58,8 @@ REMOVED_TASKS = {
     "doc-dien": "điền tóm tắt/bảng (DT)",
     "doc-ghinhan": "ghi nhãn sơ đồ (DT)",
     "viet-sakubun": "tự luận (TL)",
+    "viet-traloi": "tự luận trả lời ngắn (TL)",
+    "viet-vietlai": "tự luận viết lại câu (TL)",
 }
 
 #: Dạng cũ bị gộp vào dạng mới (giữ nội dung, chỉ đổi nhãn).

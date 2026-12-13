@@ -65,6 +65,16 @@ def test_removed_tasks_are_not_in_axis():
         assert jlpt_axis.removed_task_reason(code)
 
 
+def test_removed_tasks_include_every_legacy_non_mcq_task():
+    """5 dạng non-MCQ ban đầu + 2 dạng tự luận bắt được khi dry-run trên DB thật."""
+    expected = {"np-dungsai", "doc-dungsai", "doc-dien", "doc-ghinhan", "viet-sakubun",
+                "viet-traloi", "viet-vietlai"}
+    assert expected <= set(jlpt_axis.REMOVED_TASKS)
+    assert len(jlpt_axis.REMOVED_TASKS) == 7
+    for code in ("viet-traloi", "viet-vietlai"):
+        assert jlpt_axis.removed_task_reason(code)
+
+
 def test_legacy_tasks_map_to_live_ones():
     for old, new in jlpt_axis.LEGACY_TASK_MAP.items():
         assert jlpt_axis.task_to_part(new), (old, new)
