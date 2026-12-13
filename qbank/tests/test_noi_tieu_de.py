@@ -30,7 +30,7 @@ def test_clean_question_allows_up_to_12_headings():
     out = app.clean_question({"chapter_id": 1, "content": "段落1", "qtype": "TN", "bloom": 2,
                               "options": many, "answer": "L", "tags": "noitieude"})
     assert len(app.json.loads(out["options"])) == 12
-    with pytest.raises(ValueError, match="tối đa 8"):
+    with pytest.raises(ValueError, match="tối đa 4"):
         app.clean_question({"chapter_id": 1, "content": "x", "qtype": "TN", "bloom": 2,
                             "options": many, "answer": "A", "tags": "khac"})
 

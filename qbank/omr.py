@@ -11,8 +11,10 @@ PAGE_W, PAGE_H = 210.0, 297.0
 FID = 7.0  # cạnh ô mốc góc
 FIDUCIALS = [(8.0, 8.0), (195.0, 8.0), (8.0, 282.0), (195.0, 282.0)]  # góc trên-trái của 4 mốc: TL, TR, BL, BR
 ORIENT = (17.0, 8.0, 4.0)  # ô nhỏ chỉ chiều, cạnh mốc trên-trái (x, y, cạnh)
-LETTERS = "ABCDEFGH"
-MAX_OPTS = 8
+LETTERS = "ABCD"  # R3c: 100% trắc nghiệm A–D (phiếu v2); phiếu v1 (A–H) chỉ đọc, không phát hành mới
+MAX_OPTS = 4
+SHEET_VERSION = 2
+LEGACY_MAX_OPTS = 8  # phiếu v1 đọc tối đa 8 phương án (chỉ để chấm bài cũ)
 BUBBLE_R = 2.0
 # lưới trắc nghiệm
 TN_LABEL_W, TN_PITCH_X, TN_PITCH_Y, TN_GROUP_GAP, TN_COL_GAP = 9.0, 6.0, 5.5, 2.5, 5.0
@@ -34,12 +36,15 @@ def fid_centers():
 
 def norm_spec(spec):
     """spec: tn = số dòng trắc nghiệm (đánh số 1..tn), ds = danh sách số câu đúng/sai, opts = số phương án,
-    sbd = số chữ số báo danh, made = số chữ số mã đề."""
+    sbd = số chữ số báo danh, made = số chữ số mã đề. v = phiên bản phiếu (2 = A–D, 1 = legacy A–H chỉ để đọc)."""
     tn = int(spec.get("tn") or 0)
     ds = spec.get("ds") or []
     if isinstance(ds, (int, str)):  # số câu đúng/sai: đánh số tiếp sau phần trắc nghiệm
         ds = list(range(tn + 1, tn + 1 + int(ds or 0)))
     ds = sorted({int(x) for x in ds})
+    v = int(spec.get("v") or SHEET_VERSION)
+    if v not in (1, 2):
+        raise ValueError("Phiên bản phiếu không hợp lệ (chỉ 1 = legacy A–H, 2 = A–D)")
     opts = int(spec.get("opts") or 4)
     sbd = int(spec.get("sbd") or 6)
     made = int(spec.get("made") or 3)
@@ -49,11 +54,14 @@ def norm_spec(spec):
         raise ValueError("Tối đa 40 câu đúng/sai trên một phiếu")
     if not tn and not ds:
         raise ValueError("Phiếu cần ít nhất một câu trắc nghiệm hoặc đúng/sai")
-    if not 2 <= opts <= MAX_OPTS:
-        raise ValueError(f"Số phương án phải từ 2 đến {MAX_OPTS}")
+    cap = LEGACY_MAX_OPTS if v == 1 else MAX_OPTS
+    if not 2 <= opts <= cap:
+        raise ValueError(f"Số phương án phải từ 2 đến {cap} (phiếu v{v})")
+    if v == 2 and opts != 4:
+        raise ValueError("Phiếu v2 (A–D) luôn có đúng 4 phương án; không phát hành phiếu 2–3–5+ ô mới")
     if not 0 <= sbd <= 10 or not 1 <= made <= 4:
         raise ValueError("Số báo danh tối đa 10 chữ số, mã đề 1–4 chữ số")
-    return {"tn": tn, "ds": ds, "opts": opts, "sbd": sbd, "made": made}
+    return {"tn": tn, "ds": ds, "opts": opts, "sbd": sbd, "made": made, "v": v}
 
 
 def _digit_block(x0, y0, digits, kind):
@@ -244,4 +252,6 @@ def spec_from_keys(keys, sbd=6):
     ds = sorted({i["n"] for k in keys.values() for i in k if i["qtype"] == "DS"})
     opts = max([i["nopt"] for k in keys.values() for i in k if i["qtype"] == "TN"] + [4])
     digits = max([len("".join(ch for ch in c if ch.isdigit())) for c in keys] + [1])
-    return {"tn": tn, "ds": ds, "opts": opts, "sbd": sbd, "made": min(max(digits, 3), 4)}
+    spec = {"tn": tn, "ds": ds, "opts": opts, "sbd": sbd, "made": min(max(digits, 3), 4)}
+    spec["v"] = 1 if opts > MAX_OPTS else SHEET_VERSION  # xuất cũ >4 ô đọc như phiếu v1
+    return spec
