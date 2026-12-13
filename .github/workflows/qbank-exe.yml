@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cài thư viện
-        run: python -m pip install --upgrade pip pyinstaller pytest python-docx pykakasi openpyxl numpy
+        run: python -m pip install --upgrade pip pyinstaller pytest python-docx pykakasi openpyxl numpy pypdf
 
       - name: Kiểm thử
         working-directory: qbank
