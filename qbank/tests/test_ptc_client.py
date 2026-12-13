@@ -269,9 +269,11 @@ def test_infer_course_code_and_bracket_kanji_doc():
 def test_validate_listening_item_and_cross_import():
     import ptc_listening_bridge as bridge
 
-    # Nạp đồng thời QBankClient và TexttsClient không bị xung đột sys.modules["mcp_server"]
-    TexttsClient = bridge._load_textts_client_cls()
-    assert TexttsClient is not None
+    # Nạp đồng thời QBankClient và TexttsClient không bị xung đột sys.modules["mcp_server"].
+    # Chỉ chạy khi máy có textts (đường dẫn mặc định hoặc biến TEXTTS_TOOLS_DIR).
+    if (bridge._TEXTTS_TOOLS_DIR / "ptc_client.py").exists():
+        TexttsClient = bridge._load_textts_client_cls()
+        assert TexttsClient is not None
 
     bad_sokuji = {
         "task": "nghe-sokuji",
