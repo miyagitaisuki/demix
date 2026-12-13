@@ -664,12 +664,20 @@ from importer import *  # noqa: F401,F403  (R3a: IMPORT_*/parse_rows/plan_chapte
 
 
 
-def task_sql(tasks, col="task"):
-    """Điều kiện lọc theo danh sách dạng bài của phần ('' trong danh sách = câu chưa phân loại). Rỗng = mọi dạng bài."""
+def task_sql(tasks, col="task", exclude_tfng=True):
+    """Điều kiện lọc theo danh sách dạng bài của phần ('' trong danh sách = câu chưa phân loại). Rỗng = mọi dạng bài.
+
+    exclude_tfng (mặc định bật): luôn loại `doc-tfng` (phân vùng riêng ngoài JLPT)
+    TRỪ khi tasks liệt kê rõ `doc-tfng` (cấu hình legacy đã tick tay vẫn chạy).
+    Đường legacy (QR) truyền exclude_tfng=False để giữ nguyên hành vi cũ."""
     tasks = [str(t) for t in (tasks or []) if t is not None]
     if not tasks:
-        return "", []
-    return f" AND {col} IN ({','.join('?' * len(tasks))})", tasks
+        cond, args = "", []
+    else:
+        cond, args = f" AND {col} IN ({','.join('?' * len(tasks))})", tasks
+    if exclude_tfng and "doc-tfng" not in tasks:
+        cond += f" AND {col} != 'doc-tfng'"
+    return cond, args
 
 
 def pick_base_exam(matrix, qtype=None, usage=None, taken=None, rng=None, counts=None, tasks=None):
