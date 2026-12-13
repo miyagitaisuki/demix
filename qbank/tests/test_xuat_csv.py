@@ -26,12 +26,12 @@ def bank(tmp_path, monkeypatch):
          "answer": "A", "tags": "tfng", "passage": "Đoạn văn về thư viện.", "clo": "CLO2"},
         {"chapter_id": c1, "bloom": 2, "qtype": "TN", "content": "Đoạn 1", "options": ["Lợi ích", "Lịch sử", "Cách mượn"],
          "answer": "A", "tags": "noitieude", "passage": "Đoạn 1: thư viện yên tĩnh."},
-        {"chapter_id": c1, "bloom": 2, "qtype": "DS", "content": "Câu đúng/sai:",
-         "options": ["Tôi là sinh viên.", "Sách đọc."], "answer": "Đ S"},
-        {"chapter_id": c2, "bloom": 1, "qtype": "DT", "content": "Thư viện có ___ tầng.", "options": [],
-         "answer": "ba|3", "word_limit": 2},
-        {"chapter_id": c2, "bloom": 3, "qtype": "TL", "content": "Viết về gia đình.", "options": [],
-         "answer": "", "solution": "Tiêu chí: nội dung, ngữ pháp", "clo": "CLO3", "status": "nhap"},
+        {"chapter_id": c1, "bloom": 2, "qtype": "TN", "content": "Câu nào đúng?",
+         "options": ["Tôi là sinh viên.", "Tôi là sách."], "answer": "A"},
+        {"chapter_id": c2, "bloom": 1, "qtype": "TN", "content": "Thư viện có mấy tầng?",
+         "options": ["2", "3", "4", "5"], "answer": "B"},
+        {"chapter_id": c2, "bloom": 3, "qtype": "TN", "content": "Gia đình bạn có mấy người?",
+         "options": ["3", "4", "5", "6"], "answer": "B", "clo": "CLO3", "status": "nhap"},
     ]
     for spec in specs:
         app.insert_q(app.clean_question(dict(spec, status=spec.get("status", "da_duyet"))))
@@ -89,8 +89,8 @@ def test_edit_in_csv_updates_that_question_only(bank):
 
 def test_new_row_without_code_is_added_and_unknown_code_warns(bank):
     rows = read(app.export_questions_csv(bank["tid"]))
-    rows.append(["", "B02", "Câu mới\nA. một\nB. hai", "B", "TN", "1", "", "", "", "", "", "Nháp"])
-    rows.append(["MÃ-KHÔNG-CÓ", "B01", "Câu lạ", "A", "TN", "1", "", "", "", "", "", "Nháp"])
+    rows.append(["", "B02", "Câu mới\nA. một\nB. hai", "B", "1", "", "", "", "", "", "", "", "np-chon", "N5", "bunpou_dokkai", "Nháp"])
+    rows.append(["MÃ-KHÔNG-CÓ", "B01", "Câu lạ\nA. a\nB. b", "A", "1", "", "", "", "", "", "", "", "np-chon", "N5", "bunpou_dokkai", "Nháp"])
     rows[-1][2] = "Câu lạ\nA. x\nB. y"
     res = app.parse_rows([rows], bank["tid"], dry_run=False, docx=False)
     assert res["errors"] == []
@@ -102,14 +102,15 @@ def test_new_row_without_code_is_added_and_unknown_code_warns(bank):
 def test_question_from_other_textbook_is_not_overwritten(bank):
     app.ensure_chapter(["Tiếng Nhật 4"], "Minna", "M01", "Minna 1")
     other = app.ensure_chapter(["Tiếng Nhật 4"], "Minna", "M01", "Minna 1")
-    app.insert_q(app.clean_question({"chapter_id": other, "bloom": 1, "qtype": "DT", "content": "Khác ___.",
-                                     "answer": "x", "options": []}))
+    app.insert_q(app.clean_question({"chapter_id": other, "bloom": 1, "qtype": "TN",
+                                     "content": "Khác ___.\nA. x\nB. y",
+                                     "answer": "A", "options": ["x", "y"]}))
     code = app.q("SELECT code FROM questions WHERE chapter_id=?", (other,), True)[0]["code"]
     rows = read(app.export_questions_csv(bank["tid"]))
-    rows.append([code, "B01", "Ghi đè thử", "x", "DT", "1", "", "", "", "", "", "Nháp"])
+    rows.append([code, "B01", "Ghi đè thử\nA. a\nB. b", "A", "1", "", "", "", "", "", "", "", "np-chon", "N5", "bunpou_dokkai", "Nháp"])
     res = app.parse_rows([rows], bank["tid"], dry_run=False, docx=False)
     assert any("giáo trình khác" in e for e in res["errors"])
-    assert app.q("SELECT content FROM questions WHERE code=?", (code,), True)[0]["content"] == "Khác ___."
+    assert app.q("SELECT content FROM questions WHERE code=?", (code,), True)[0]["content"] == "Khác ___.\nA. x\nB. y"
 
 
 def test_export_single_chapter_and_dry_run_writes_nothing(bank):

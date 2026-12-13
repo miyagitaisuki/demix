@@ -598,7 +598,7 @@ try {
     <div class="f"><label>Giáo trình</label><select id="fTextbook"></select></div>
     <div class="f"><label>Chương</label><select id="fChapter"></select></div>
     <div class="f"><label>Mức Bloom</label><select id="fBloom"><option value="">Mọi mức</option></select></div>
-    <div class="f"><label>Loại câu</label><select id="fType"><option value="">Mọi loại</option><option value="TN">Trắc nghiệm</option><option value="DS">Đúng/sai</option><option value="DT">Điền từ</option><option value="TL">Tự luận</option></select></div>
+    
     <div class="f"><label>Dạng bài</label><select id="fTask" style="max-width:240px"><option value="">Mọi dạng bài</option></select></div>
     <div class="f"><label>Trạng thái</label><select id="fStatus" title="Trạng thái"><option value="">Mọi trạng thái</option><option value="nhap">Nháp</option><option value="da_duyet">Đã duyệt</option><option value="ngung">Ngưng dùng</option></select></div>
   </div>
@@ -1093,7 +1093,6 @@ $("#fCourse").onchange = () => { fillTextbookFilter(); loadQuestions(); };
 $("#fTextbook").onchange = () => { fillChapterFilter(); updateImportTarget(); loadQuestions(); };
 $("#fChapter").onchange = () => loadQuestions();  // không truyền Event làm số trang
 $("#fBloom").onchange = () => loadQuestions();
-$("#fType").onchange = () => loadQuestions();
 $("#fTask").onchange = () => loadQuestions();
 $("#fSearch").addEventListener("keydown", e => { if (e.key === "Enter") loadQuestions(); });
 $("#fTag").addEventListener("keydown", e => { if (e.key === "Enter") loadQuestions(); });
@@ -1309,7 +1308,7 @@ function renderTriage() {
     <div style="display:grid;grid-template-columns:280px 1fr;gap:14px;align-items:start">
       <div style="max-height:380px;overflow:auto;padding-right:4px">${listHtml}</div>
       <div style="border:1px solid var(--line);border-radius:8px;padding:12px">
-        <div class="sub" style="margin-bottom:6px">${esc(q.chapter_label || "")} · Mã: <b>${esc(q.code)}</b> · Loại: <b>${esc(q.qtype)}</b> · Bloom ${q.bloom}${q.task ? " · Dạng: " + esc(q.task) : ""}</div>
+        <div class="sub" style="margin-bottom:6px">${esc(q.chapter_label || "")} · Mã: <b>${esc(q.code)}</b> · Bloom ${q.bloom}${q.task ? " · Dạng: " + esc(q.task) : ""}</div>
         ${audioHtml}${imgHtml}
         ${q.passage ? `<div style="background:var(--bg);padding:8px;border-radius:6px;margin-bottom:8px;font-size:13px">${renderRich(q.passage)}</div>` : ""}
         <div style="font-size:15.5px;line-height:1.7;margin-bottom:8px">${renderRich(q.content)}</div>
@@ -1366,7 +1365,7 @@ const QPER = 50;
 let QPAGE = 0;
 function buildFilterParams(overrides = {}) {
   const p = new URLSearchParams();
-  const pairs = {course_id:"#fCourse", textbook_id:"#fTextbook", chapter_id:"#fChapter", bloom:"#fBloom", qtype:"#fType", task:"#fTask", tag:"#fTag", status:"#fStatus"};
+  const pairs = {course_id:"#fCourse", textbook_id:"#fTextbook", chapter_id:"#fChapter", bloom:"#fBloom", task:"#fTask", tag:"#fTag", status:"#fStatus"};
   for (const [k, sel] of Object.entries(pairs)) if ($(sel) && $(sel).value) p.set(k, $(sel).value);
   const q = $("#fSearch") ? $("#fSearch").value.trim() : "";
   if (q) p.set("q", q);
@@ -1572,7 +1571,7 @@ async function editQ(id) {
       <label>CLO</label><input id="eClo" style="width:90px" placeholder="CLO1" value="${esc(q.clo || "")}">
       <label>Điểm</label><input id="ePoints" class="n" style="width:70px" placeholder="—" value="${q.points ?? ""}">
       <label>Dạng bài</label><select id="eTask" style="max-width:260px" onchange="taskPicked(this)">${taskOptions(q.task || "", "Tự nhận dạng khi lưu", true)}</select>
-      <label>Loại</label><select id="eType" onchange="renderRubricEditor()">${["TN","DS","DT","TL"].map(t=>`<option value="${t}" ${q.qtype==t?"selected":""}>${t==="TN"?"Trắc nghiệm":t==="DS"?"Đúng/sai":t==="DT"?"Điền từ":"Tự luận"}</option>`).join("")}</select> <label title="Chỉ áp dụng cho Điền từ: học viên được viết tối đa bấy nhiêu từ (0 = không giới hạn)">Số từ tối đa <input id="eLimit" class="n" style="width:60px" value="${q.word_limit || 0}"></label>
+      <input type="hidden" id="eType" value="TN"> <label title="Chỉ áp dụng cho Điền từ: học viên được viết tối đa bấy nhiêu từ (0 = không giới hạn)">Số từ tối đa <input id="eLimit" class="n" style="width:60px" value="${q.word_limit || 0}"></label>
     </div>
     <div class="row"><label>Đoạn văn (tùy chọn). Chọn đoạn có sẵn trong chương, hoặc nhập đoạn mới; đoạn giống hệt trong chương sẽ được dùng chung.</label></div>
     <div class="row"><select id="ePassPick" style="min-width:260px"></select></div>

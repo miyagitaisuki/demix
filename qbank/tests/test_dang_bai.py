@@ -130,8 +130,8 @@ def test_custom_task_type(bank):
 def test_import_export_task_column(bank):
     tb = app.q("SELECT textbook_id FROM chapters WHERE id=?", (bank["ch"],), True)[0]["textbook_id"]
     rows = [app.IMPORT_HEADERS,
-            ["C1", "文（　）行きます。\nA. に\nB. で", "A", "TN", "2", "", "", "", "", "", "", "", "np-chon"],
-            ["C1", "文X（　）行きます。\nA. に\nB. で", "A", "TN", "2", "", "", "", "", "", "", "", ""]]
+            ["C1", "文（　）行きます。\nA. に\nB. で", "A", "2", "", "", "", "", "", "", "", "np-chon", "N5", "bunpou_dokkai"],
+            ["C1", "文X（　）行きます。\nA. に\nB. で", "A", "2", "", "", "", "", "", "", "", "", "N5", "bunpou_dokkai"]]
     res = app.parse_rows([rows], tb, docx=False)
     assert res["added"] == 2, res
     tasks = sorted(r["task"] for r in app.q("SELECT task FROM questions", fetch=True))
