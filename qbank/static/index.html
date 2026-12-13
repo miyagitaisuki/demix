@@ -935,7 +935,7 @@ const renderRich = s => {
 };
 const BLOOM = {1:"Biết",2:"Hiểu",3:"Vận dụng",4:"Phân tích",5:"Đánh giá"};
 const QT = {"": "Mọi dạng", TN: "Trắc nghiệm", DS: "Đúng/sai", DT: "Điền từ", TL: "Tự luận"};
-const DEFAULT_PARTS = [["Phần I. Trắc nghiệm", "TN"], ["Phần II. Đúng sai", "DS"], ["Phần III. Điền từ", "DT"], ["Phần IV. Tự luận", "TL"]];
+const DEFAULT_PARTS = [["Phần I. Trắc nghiệm", "TN"]];  // cleanup: chỉ tạo mới TN (legacy DS/DT/TL vẫn đọc/chấm bình thường)
 let TREE = {courses:[], textbooks:[], chapters:[]};
 let STATS = null;
 
@@ -1118,11 +1118,12 @@ async function loadTasks() {
   $("#bulkTask").innerHTML = `<option value="">Giữ dạng bài</option><option value="_none">→ Chưa phân loại</option>` + taskOptions("", null);
 }
 const taskShort = code => { const t = TASKMAP[code]; return t ? t.name : code; };
-// danh sách chọn dạng bài theo nhóm kỹ năng; emptyLabel: dòng "để trống"; allowAdd: thêm dòng "+ Thêm dạng bài…"
-function taskOptions(selected, emptyLabel, allowAdd = false) {
+// danh sách chọn dạng bài theo nhóm kỹ năng; emptyLabel: dòng "để trống"; allowAdd: thêm dòng "+ Thêm dạng bài…";
+// onlyTN: form tạo câu mới chỉ cho chọn dạng TN và loại doc-tfng khỏi blueprint JLPT (giữ lại option đang chọn để sửa câu legacy)
+function taskOptions(selected, emptyLabel, allowAdd = false, onlyTN = false) {
   const head = emptyLabel ? `<option value="">${esc(emptyLabel)}</option>` : "";
   const groups = Object.entries(TASKS.skills).map(([sk, name]) => {
-    const list = TASKS.tasks.filter(t => t.skill === sk);
+    const list = TASKS.tasks.filter(t => t.skill === sk && (!onlyTN || selected === t.code || (t.qtype === "TN" && t.code !== "doc-tfng")));
     return list.length ? `<optgroup label="${esc(name)}">` + list.map(t => `<option value="${t.code}" ${t.code === selected ? "selected" : ""}>${esc(t.name)}</option>`).join("") + `</optgroup>` : "";
   }).join("");
   return head + groups + (allowAdd ? `<option value="__add">+ Thêm dạng bài riêng…</option>` : "");
@@ -1138,7 +1139,7 @@ async function taskPicked(sel) {
     try {
       const r = await postJson("/api/tasks", { name, skill: skill[0], qtype: $("#eType").value });
       await loadTasks();
-      sel.innerHTML = taskOptions(r.code, "Tự nhận dạng khi lưu", true);
+      sel.innerHTML = taskOptions(r.code, "Tự nhận dạng khi lưu", true, true);
       toast(`Đã thêm dạng bài "${name}".`);
     } catch (e) { toast(e.message, true); sel.value = ""; }
     return;
@@ -1570,7 +1571,7 @@ async function editQ(id) {
       <label>Trạng thái</label><select id="eStatus">${Object.entries(STATUS_LABEL).map(([k, v]) => `<option value="${k}" ${k === (q.status || "nhap") ? "selected" : ""}>${v}</option>`).join("")}</select>
       <label>CLO</label><input id="eClo" style="width:90px" placeholder="CLO1" value="${esc(q.clo || "")}">
       <label>Điểm</label><input id="ePoints" class="n" style="width:70px" placeholder="—" value="${q.points ?? ""}">
-      <label>Dạng bài</label><select id="eTask" style="max-width:260px" onchange="taskPicked(this)">${taskOptions(q.task || "", "Tự nhận dạng khi lưu", true)}</select>
+      <label>Dạng bài</label><select id="eTask" style="max-width:260px" onchange="taskPicked(this)">${taskOptions(q.task || "", "Tự nhận dạng khi lưu", true, true)}</select>
       <input type="hidden" id="eType" value="TN"> <label title="Chỉ áp dụng cho Điền từ: học viên được viết tối đa bấy nhiêu từ (0 = không giới hạn)">Số từ tối đa <input id="eLimit" class="n" style="width:60px" value="${q.word_limit || 0}"></label>
     </div>
     <div class="row"><label>Đoạn văn (tùy chọn). Chọn đoạn có sẵn trong chương, hoặc nhập đoạn mới; đoạn giống hệt trong chương sẽ được dùng chung.</label></div>
@@ -2282,8 +2283,7 @@ const delNode = (kind, id) => structAction(async () => {
 async function loadStats() {
   const s = await api("/api/stats");
   $("#statTotals").innerHTML = `<div class="kpi total"><span>Tổng câu</span><b>${s.total}</b></div>
-     <div class="kpi"><span>Trắc nghiệm</span><b>${s.by_type.TN || 0}</b></div><div class="kpi"><span>Đúng/sai</span><b>${s.by_type.DS || 0}</b></div>
-     <div class="kpi"><span>Điền từ</span><b>${s.by_type.DT || 0}</b></div><div class="kpi"><span>Tự luận</span><b>${s.by_type.TL || 0}</b></div>`;
+     <div class="kpi"><span>Trắc nghiệm</span><b>${s.by_type.TN || 0}</b></div>`;  // cleanup: KPI chỉ hiện TN (API by_type giữ đủ legacy)
   const head = `<tr><th>Học phần</th><th>Giáo trình</th><th>Chương</th>${Object.entries(BLOOM).map(([k,v])=>`<th class="num">${k}. ${v}</th>`).join("")}<th class="num">Cộng</th></tr>`;
   const rows = s.chapters.map(c => `<tr><td>${esc(c.course)}</td><td>${esc(c.textbook)}</td><td>${esc(c.code)}${c.title ? " - " + esc(c.title) : ""}</td>
       ${Object.keys(BLOOM).map(k=>`<td class="num">${c.counts[k]||0}</td>`).join("")}<td class="num"><b>${c.total}</b></td></tr>`).join("");
@@ -2603,7 +2603,7 @@ function addSection(title = "", qtype = "", tasks = []) {
   div.innerHTML = `
     <div class="row sh">
       <input class="st" style="width:260px" placeholder="Tiêu đề phần" value="${esc(title)}" oninput="this.closest('.sec').querySelector('.sec-title').textContent=this.value">
-      <select class="sq" title="Hình thức câu: quyết định cách in và chấm" onchange="refreshSection(this.closest('.sec'))">${Object.entries(QT).map(([k, v]) => `<option value="${k}" ${k === qtype ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <select class="sq" title="Hình thức câu: quyết định cách in và chấm" onchange="refreshSection(this.closest('.sec'))">${Object.entries(QT).filter(([k]) => k === "TN" || k === "" || k === qtype).map(([k, v]) => `<option value="${k}" ${k === qtype ? "selected" : ""}>${v}</option>`).join("")}</select>
       <span class="tkwrap"><button type="button" class="g tk-btn" title="Chỉ lấy câu thuộc các dạng bài đã chọn" onclick="toggleTaskPop(this.closest('.sec'))">Dạng bài: mọi dạng ▾</button>
         <div class="tk-pop" style="display:none"></div></span>
       <label><input type="checkbox" class="ss" checked> Xáo câu & phương án</label>
@@ -2663,7 +2663,8 @@ async function toggleTaskPop(card) {
   document.querySelectorAll(".tk-pop").forEach(p => p.style.display = "none");
   if (!TASKS.tasks.length) await loadTasks();
   const qtype = card.querySelector(".sq").value, sel = new Set(card._tasks);
-  const avail = t => t.approved > 0 && (!qtype || t.qtype === qtype);
+  // cleanup: picker chỉ cho chọn mới dạng TN (loại doc-tfng khỏi blueprint JLPT); giữ lại dạng đã tick để cấu hình legacy vẫn chạy
+  const avail = t => t.approved > 0 && (!qtype || t.qtype === qtype) && (sel.has(t.code) || (t.qtype === "TN" && t.code !== "doc-tfng"));
   const groups = Object.entries(TASKS.skills).map(([sk, name]) => {
     const list = TASKS.tasks.filter(t => t.skill === sk && (avail(t) || sel.has(t.code)));
     if (!list.length) return "";
