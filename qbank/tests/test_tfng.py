@@ -7,11 +7,13 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def chapter_exists(monkeypatch):
-    monkeypatch.setattr(app, "q", lambda sql, args=(), fetch=False: [{"id": 1}] if fetch else None)
+    monkeypatch.setattr(db, "q", lambda sql, args=(), fetch=False: [{"id": 1}] if fetch else None)
 
 
 def base(**kw):

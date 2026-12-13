@@ -8,6 +8,9 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import stats  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 TFNG = ("正（真）", "誤（偽）", "情報なし（書かれていない）")
 
@@ -37,9 +40,9 @@ def test_guess_task(args, expected):
 
 @pytest.fixture
 def bank(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
-    monkeypatch.setattr(app, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(stats, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
     ch = app.ensure_chapter(["TN3"], "Try N3", "C1", "Chương 1")
@@ -142,15 +145,15 @@ def test_import_export_task_column(bank):
 
 def test_upgrade_classifies_existing_questions(tmp_path, monkeypatch):
     """CSDL cũ chưa có cột task: lần mở app đầu tiên tự gán dạng bài cho câu đã có."""
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
-    monkeypatch.setattr(app, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(stats, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
     ch = app.ensure_chapter(["KJ"], "Kanji Challenge N5", "K1")
     app.insert_q(app.clean_question({"chapter_id": ch, "bloom": 1, "qtype": "TN", "content": "次の漢字の読み方を選びなさい。山",
                                      "options": ["やま", "かわ"], "answer": "A"}))
-    with sqlite3.connect(app.DB_PATH) as conn:  # giả lập CSDL bản cũ: bỏ cột task
+    with sqlite3.connect(runtime.DB_PATH) as conn:  # giả lập CSDL bản cũ: bỏ cột task
         conn.execute("ALTER TABLE questions DROP COLUMN task")
     app.init_storage()
     assert app.q("SELECT task FROM questions", fetch=True)[0]["task"] == "kanji-doc"

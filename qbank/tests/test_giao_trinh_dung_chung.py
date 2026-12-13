@@ -8,6 +8,8 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 LEGACY_SCHEMA = """
 CREATE TABLE courses(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL DEFAULT '');
@@ -33,27 +35,27 @@ CREATE TABLE passages(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL U
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
     os.makedirs(tmp_path / "data")
     return tmp_path
 
 
 def legacy_db(tmp_path):
-    conn = sqlite3.connect(app.DB_PATH)
+    conn = sqlite3.connect(runtime.DB_PATH)
     conn.executescript(LEGACY_SCHEMA)
     conn.commit()
     conn.close()
 
 
 def scalar(sql, args=()):
-    with sqlite3.connect(app.DB_PATH) as conn:
+    with sqlite3.connect(runtime.DB_PATH) as conn:
         return conn.execute(sql, args).fetchone()[0]
 
 
 def test_fresh_database_has_many_to_many_schema(db):
     app.init_storage()
-    cols = [r[1] for r in sqlite3.connect(app.DB_PATH).execute("PRAGMA table_info(textbooks)")]
+    cols = [r[1] for r in sqlite3.connect(runtime.DB_PATH).execute("PRAGMA table_info(textbooks)")]
     assert "course_id" not in cols
     assert scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='course_textbooks'") == 1
 
@@ -72,7 +74,7 @@ def test_migration_keeps_all_questions_and_merges_same_name(db):
     assert scalar("SELECT COUNT(*) FROM chapters WHERE textbook_id=? AND code='B01'", (tb,)) == 1
     # mã câu không đổi
     assert scalar("SELECT code FROM questions WHERE id=2") == "N4A-TR3-B01-001"
-    with sqlite3.connect(app.DB_PATH) as conn:
+    with sqlite3.connect(runtime.DB_PATH) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

@@ -7,13 +7,16 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import stats  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 
 @pytest.fixture
 def bank(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
-    monkeypatch.setattr(app, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(stats, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
     c1 = app.ensure_chapter(["Tiếng Nhật 1"], "Minna 1", "B01", "Bài 1")

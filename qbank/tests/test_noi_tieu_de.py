@@ -8,13 +8,15 @@ from docx import Document
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 HEADINGS = ["生活の変化", "天気の予報", "図書館の利用", "新しい店", "駅の案内", "学校の行事"]
 
 
 @pytest.fixture(autouse=True)
 def chapter_exists(monkeypatch):
-    monkeypatch.setattr(app, "q", lambda sql, args=(), fetch=False: [{"id": 1}] if fetch else None)
+    monkeypatch.setattr(db, "q", lambda sql, args=(), fetch=False: [{"id": 1}] if fetch else None)
 
 
 def item(i, pid=7, tags=("noitieude",)):
