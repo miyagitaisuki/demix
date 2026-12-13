@@ -235,11 +235,13 @@ def sheet_page(pages, title="Phiếu trả lời trắc nghiệm"):
 
 
 def keys_from_flat(flat):
-    """Đáp án chấm máy của một mã đề từ flatten(exam): câu TN (≤ 8 phương án) và câu DS (≤ 4 ý).
-    Các câu khác (DT, TL, nối tiêu đề nhiều hơn 8 tiêu đề) không có trên phiếu, chấm tay."""
+    """Đáp án chấm máy của một mã đề từ flatten(exam): câu TN (2–4 phương án, A–D) và câu DS (≤ 4 ý).
+    Các câu khác (DT, TL, nối tiêu đề > 4 tiêu đề, doc-tfng phân vùng riêng) không có trên phiếu, chấm tay."""
     items = []
     for n, _, it in flat:
         opts = it.get("options") or []
+        if it.get("task") == "doc-tfng":
+            continue  # phân vùng riêng ngoài JLPT: không lên phiếu OMR, chỉ chấm tay Word
         if it["qtype"] == "TN" and 2 <= len(opts) <= MAX_OPTS:
             items.append({"n": n, "qtype": "TN", "answer": it["answer"], "nopt": len(opts), "qcode": it.get("code", ""),
                           "points": it.get("points")})
