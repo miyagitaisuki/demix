@@ -117,7 +117,7 @@ Khi nâng cấp từ bản có cấu trúc cũ (giáo trình thuộc một học
    claude mcp add qbank -- python3 /duong/dan/toi/demix/qbank/mcp_server.py
    ```
    Nếu app không dùng cổng mặc định, thêm `-e QBANK_URL=http://127.0.0.1:<cổng>`.
-3. Công cụ có sẵn: `list_tree`, `list_questions`, `create_course`, `create_textbook`, `link_textbook`, `create_chapter`, `import_chapters`, `create_question`, `import_questions` (nhập .docx, mặc định chỉ kiểm tra) và `attach_audio` (gắn mp3 có sẵn vào câu hoặc đoạn văn). Không có công cụ xóa.
+3. Công cụ có sẵn: `list_tree`, `list_questions`, `create_course`, `create_textbook`, `link_textbook`, `create_chapter`, `import_chapters`, `create_question`, `import_questions` (nhập .docx/.csv/.tsv/.xlsx theo đường dẫn, hoặc dán nội dung CSV vào `content`; mặc định chỉ kiểm tra) và `attach_audio` (gắn mp3 có sẵn vào câu hoặc đoạn văn). Không có công cụ xóa.
 4. `import_chapters` mặc định chỉ kiểm tra (`dry_run`). Claude chỉ ghi thật sau khi bạn xác nhận kết quả kiểm tra.
 
 ## Hướng cải tiến
@@ -164,11 +164,11 @@ Khi nâng cấp từ bản có cấu trúc cũ (giáo trình thuộc một học
 
 ### 4. Đóng gói và vận hành
 - Đóng gói PyInstaller thành file chạy trên Windows, không cần cài Python; mở app tự mở trình duyệt.
-- Cập nhật: nút **Cập nhật** trên thanh trên cùng so với bản mới nhất trên GitHub Releases. Bấm để tải và thay `QBank.exe`, app tự khởi động lại; dữ liệu trong `data/` được giữ nguyên (chỉ tự cập nhật trên Windows với file .exe).
-- Phát hành bản mới (cần quyền push tag):
-  1. Sửa số phiên bản trong `qbank/VERSION`, ví dụ `1.0.1`, rồi commit và merge vào nhánh chính.
-  2. Tạo và đẩy tag trùng số đó: `git tag qbank-v1.0.1 && git push origin qbank-v1.0.1`.
-  3. Workflow `.github/workflows/qbank-release.yml` chạy test, đóng gói và tạo GitHub Release kèm `QBank.exe`. Tag không khớp `VERSION` thì workflow báo lỗi và không phát hành.
+- Cập nhật: nút **Cập nhật** trên thanh trên cùng so với bản mới nhất trên GitHub Releases. Bấm để tải và thay `QBank.exe` cùng `QBankMCP.exe` nằm cạnh nó (MCP mới có hiệu lực khi khởi động lại Claude), app tự khởi động lại; dữ liệu trong `data/` được giữ nguyên (chỉ tự cập nhật trên Windows với file .exe).
+- Phát hành bản mới (tự động):
+  1. Sửa số phiên bản trong `qbank/VERSION`, ví dụ `1.2.1`, rồi merge vào nhánh chính.
+  2. Workflow `.github/workflows/qbank-release.yml` tự chạy: chưa có release `qbank-v<VERSION>` thì chạy test, đóng gói và tạo GitHub Release (kèm tag) với `QBank.exe` và `QBankMCP.exe`. Đã có release cùng số thì bỏ qua, nên mỗi lần muốn phát hành phải tăng `VERSION`.
+  3. Vẫn dùng được cách cũ (push tag `qbank-v<VERSION>`) hoặc chạy tay workflow ở tab Actions.
 - Đưa tên trường và khoa vào file cấu hình riêng để khoa khác dùng được.
 
 ### Thứ tự đề xuất

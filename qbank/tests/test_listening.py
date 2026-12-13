@@ -30,3 +30,13 @@ def test_passage_group_stays_together_in_listening_part():
     p = [item("L1", passage="P"), item("L2", passage="P")]
     kept = app.listening_only([("Nghe", p), ("Đọc", [item("R1")])], [True, False])
     assert [it["code"] for _, _, it in kept] == ["L1", "L2"]
+
+
+def test_lock_listening_prevents_shuffle_only_in_listening_part():
+    assert app._section_shuffle({"listening": True, "shuffle": True}) is False
+    assert app._section_shuffle({"listening": True, "shuffle": True, "lock_listening": True}) is False
+    assert app._section_shuffle({"listening": True, "shuffle": True, "lock_listening": False}) is True
+    # Không phải phần nghe thì không bị khóa
+    assert app._section_shuffle({"listening": False, "shuffle": True, "lock_listening": True}) is True
+    assert app._section_shuffle({"listening": False, "shuffle": False}) is False
+

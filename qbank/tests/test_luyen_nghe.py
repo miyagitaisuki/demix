@@ -69,3 +69,26 @@ def test_question_transcript_and_translation_override_tts_script(db):
     app.q("UPDATE questions SET transcript=?, translation=?", ("[1] はい // vâng", "Vâng"))
     it = app.listening_set(db["audio"])["items"][0]
     assert it["transcript"].startswith("[1] はい") and it["translation"] == "Vâng"
+
+
+def test_sets_include_inferred_level_and_sorted_order(db):
+    app.q("INSERT INTO textbooks(name, code) VALUES('N2 Nghe tự do', 'NG2')")
+    tb2 = app.q("SELECT id FROM textbooks WHERE code='NG2'", fetch=True)[0]["id"]
+    app.q("INSERT INTO chapters(textbook_id, code, title) VALUES(?,?,?)", (tb2, "MD21", "N2 Mondai 1"))
+    ch2 = app.q("SELECT id FROM chapters WHERE code='MD21'", fetch=True)[0]["id"]
+    app.q("INSERT INTO textbooks(name, code) VALUES('Minna no Nihongo 1', 'MN1')")
+    tb_mn = app.q("SELECT id FROM textbooks WHERE code='MN1'", fetch=True)[0]["id"]
+    app.q("INSERT INTO chapters(textbook_id, code, title) VALUES(?,?,?)", (tb_mn, "B01", "Bài 1"))
+    ch_mn = app.q("SELECT id FROM chapters WHERE code='B01' AND textbook_id=?", (tb_mn,), fetch=True)[0]["id"]
+
+    make(ch2, [{"kind": "audio", "file": "a1.mp3", "name": "n2.mp3"}], "Q_N2")
+    make(ch_mn, [{"kind": "audio", "file": "a1.mp3", "name": "mn.mp3"}], "Q_MN")
+    make(db["audio"], [{"kind": "audio", "file": "a1.mp3", "name": "n5.mp3"}], "Q_N5")
+
+    sets = app.listening_sets()
+    assert [(s["level"], s["textbook"]) for s in sets] == [
+        ("N5", "Minna no Nihongo 1"),
+        ("N5", "Nghe N5"),
+        ("N2", "N2 Nghe tự do"),
+    ]
+
