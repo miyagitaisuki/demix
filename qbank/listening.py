@@ -239,4 +239,4 @@ def listening_set(chapter_id):
     return {"chapter_id": chapter_id, "chapter": rows[0]["chapter_label"], "items": items}
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]
+__all__ = ['IMG_OPT', '_LEVEL_ORDER', '_app', '_audio_files', '_audio_of', '_infer_listening_level', 'listening_item', 'listening_only', 'listening_segments', 'listening_set', 'listening_sets', 'listening_track', 'option_image']  # R3a: chỉ tên do module định nghĩa (không re-export import)

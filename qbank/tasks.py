@@ -226,4 +226,4 @@ def classify_all(only_empty=True):
     return len(done)
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['BUILTIN_TASKS', 'SKILLS', 'TASK_CODE', 'TASK_TAGS', '_BLANK', '_KANA_ONLY', '_RUBY', 'add_task_type', 'classify_all', 'delete_task_type', 'guess_task', 'resolve_task', 'task_catalog', 'task_map']  # R3a: chỉ tên do module định nghĩa (không re-export import)

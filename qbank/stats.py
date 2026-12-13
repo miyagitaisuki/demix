@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as _dt_mod
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -343,4 +344,4 @@ def restore_item(item, index, allow_dup=False):
         conn.commit()
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['BACKUP_DIR', '_app', 'auto_backup', 'backup_loop', 'backup_payload', 'build_items', 'bulk_update', 'clear_chapter_questions', 'list_trash', 'record_usage', 'restore_from_trash', 'restore_item', 'stats', 'trash_questions', 'usage_counts', 'usage_map', 'write_chapter_backup']  # R3a: chỉ tên do module định nghĩa (không re-export import)

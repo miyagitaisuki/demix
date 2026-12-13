@@ -342,4 +342,4 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
             "dry_run": dry_run, "rows": rows_out}
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* để facade app.* không vỡ
+__all__ = ['CHAPTER_CODE_HEADERS', 'CHAPTER_TITLE_HEADERS', 'IMPORT_COLUMNS', 'IMPORT_REQUIRED', 'OPT_RE', 'STATUS_IMPORT', '_app', '_cell_import_text', '_norm_header', '_xlsx_text', 'import_chapters', 'map_import_header', 'parse_import', 'parse_rows', 'plan_chapters', 'read_table_text', 'read_xlsx']  # R3a: chỉ tên do module định nghĩa (không re-export import)

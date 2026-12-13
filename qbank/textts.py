@@ -78,4 +78,4 @@ def textts_audio(script, engine="aivis", level=None):
             "tts": validation.norm_tts({"script": raw_script, "engine": engine, "level": level})}
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]
+__all__ = ['TEXTTS_URL', 'textts_audio', 'textts_call', 'to_textts_script']  # R3a: chỉ tên do module định nghĩa (không re-export import)

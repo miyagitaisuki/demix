@@ -49,4 +49,4 @@ def is_label(it):
     return it.get("qtype") == "DT" and has_tag(it, LABEL_TAG)
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['BLOOM', 'DEFAULT_COURSE', 'JLPT_LEVELS', 'LABEL_HINT', 'LABEL_TAG', 'LETTERS', 'MATCH_MAX_OPTIONS', 'MATCH_TAG', 'MEDIA_EXT', 'MEDIA_MAX', 'MEDIA_NAME', 'QTYPES', 'STATUSES', 'TFNG_OPTIONS', 'TFNG_TAG', 'has_tag', 'is_label', 'is_match']  # R3a: chỉ tên do module định nghĩa (không re-export import)
