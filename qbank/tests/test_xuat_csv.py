@@ -8,12 +8,14 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 
 @pytest.fixture
 def bank(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
     c1 = app.ensure_chapter(["Tiếng Nhật 3"], "Trainer 3", "B01", "Bài 1")
@@ -39,7 +41,7 @@ def bank(tmp_path, monkeypatch):
 
 
 def snapshot():
-    with sqlite3.connect(app.DB_PATH) as conn:
+    with sqlite3.connect(runtime.DB_PATH) as conn:
         return conn.execute("""SELECT qs.code, ch.code, qs.bloom, qs.qtype, qs.content, qs.options, qs.answer, qs.solution,
                                qs.clo, qs.tags, qs.word_limit, qs.status,
                                COALESCE((SELECT p.content FROM passages p WHERE p.id = qs.passage_id), qs.passage, '')
@@ -47,7 +49,7 @@ def snapshot():
 
 
 def count():
-    with sqlite3.connect(app.DB_PATH) as conn:
+    with sqlite3.connect(runtime.DB_PATH) as conn:
         return conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
 
 
@@ -80,7 +82,7 @@ def test_edit_in_csv_updates_that_question_only(bank):
     res = app.parse_rows([rows], bank["tid"], dry_run=False, docx=False)
     assert res["errors"] == [] and res["updated"] == 6
     code = rows[1][0]
-    with sqlite3.connect(app.DB_PATH) as conn:
+    with sqlite3.connect(runtime.DB_PATH) as conn:
         content, answer = conn.execute("SELECT content, answer FROM questions WHERE code=?", (code,)).fetchone()
     assert content == "Từ nào đúng hơn?\nDòng hai" and answer == "A"
     assert app.q("SELECT options FROM questions WHERE code=?", (code,), True)[0]["options"] == '["cat", "dog", "#cố định"]'

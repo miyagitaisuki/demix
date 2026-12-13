@@ -8,15 +8,17 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 
 
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
     media = tmp_path / "media"
     media.mkdir()
-    monkeypatch.setattr(app, "MEDIA_DIR", str(media))
+    monkeypatch.setattr(runtime, "MEDIA_DIR", str(media))
     app.init_storage()
     (media / "a1.mp3").write_bytes(b"ID3")
     app.q("INSERT INTO courses(name, code) VALUES('Tiếng Nhật 1','N5')")

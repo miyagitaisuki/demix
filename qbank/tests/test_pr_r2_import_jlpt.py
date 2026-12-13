@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 import check_db_sync  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +23,7 @@ def captured(monkeypatch):
         if "FROM chapters" in sql:
             return [{"id": 1, "code": "B01"}, {"id": 2, "code": "B02"}, {"id": 3, "code": "B03"}]
         return []
-    monkeypatch.setattr(app, "q", fake_q)
+    monkeypatch.setattr(db, "q", fake_q)
     payloads = []
     real_clean = app.clean_question
 

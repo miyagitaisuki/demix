@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 import pytest  # noqa: E402
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 from chapter_code import normalize_chapter_code  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +61,7 @@ def test_ensure_column_is_idempotent(tmp_path, monkeypatch):
     db = tmp_path / "t.db"
     with sqlite3.connect(db) as conn:
         conn.execute("CREATE TABLE questions(id INTEGER PRIMARY KEY)")
-    monkeypatch.setattr(app, "DB_PATH", str(db))
+    monkeypatch.setattr(runtime, "DB_PATH", str(db))
 
     assert app.ensure_column("questions", "jlpt_level", "TEXT NOT NULL DEFAULT ''") is True
     assert app.ensure_column("questions", "jlpt_level", "TEXT NOT NULL DEFAULT ''") is False

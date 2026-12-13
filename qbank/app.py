@@ -44,17 +44,9 @@ from docx.oxml.ns import qn
 import omr
 from chapter_code import normalize_chapter_code
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-if getattr(sys, "frozen", False):  # chạy từ file đóng gói PyInstaller
-    RES_DIR = sys._MEIPASS  # tài nguyên đi kèm (static, templates mẫu) nằm trong thư mục tạm của PyInstaller
-    DATA_DIR = os.path.dirname(os.path.abspath(sys.executable))  # dữ liệu nằm cạnh file exe, không mất khi tắt app
-else:
-    RES_DIR = DATA_DIR = BASE
-DB_PATH = os.path.join(DATA_DIR, "data", "qbank.db")
-TPL_DIR = os.path.join(DATA_DIR, "templates")
-STATIC = os.path.join(RES_DIR, "static")
+
+
 from config import *  # noqa: F401,F403  (R3a: hằng số nghiệp vụ)
-MEDIA_DIR = os.path.join(DATA_DIR, "data", "media")  # hình ảnh và âm thanh đính kèm câu hỏi
 # Câu TN có thẻ "TFNG" là dạng Đúng / Sai / Không có thông tin (IELTS Reading), dùng phương án cố định
 # Câu TN có thẻ "noitieude" là nối tiêu đề (matching headings): nhiều đoạn dùng chung một danh sách tiêu đề,
 # danh sách in một lần trước nhóm câu và không xáo thứ tự phương án
@@ -119,7 +111,7 @@ def task_catalog():
     """Danh mục dạng bài: dựng sẵn + do giáo viên thêm. [{code, skill, skill_name, name, qtype, tag, builtin}]"""
     out = [{"code": c, "skill": s, "skill_name": SKILLS[s], "name": n, "qtype": t, "tag": tag, "builtin": True}
            for c, s, n, t, tag in BUILTIN_TASKS]
-    for r in q("SELECT code, skill, name, qtype FROM task_types ORDER BY id", fetch=True):
+    for r in db.q("SELECT code, skill, name, qtype FROM task_types ORDER BY id", fetch=True):
         out.append({"code": r["code"], "skill": r["skill"], "skill_name": SKILLS.get(r["skill"], r["skill"]),
                     "name": r["name"], "qtype": r["qtype"], "tag": "", "builtin": False})
     return out
@@ -154,17 +146,17 @@ def add_task_type(body):
         while f"{skill}-rieng{n}" in tasks:
             n += 1
         code = f"{skill}-rieng{n}"
-    q("INSERT INTO task_types(code, skill, name, qtype) VALUES(?,?,?,?)", (code, skill, name, qtype))
+    db.q("INSERT INTO task_types(code, skill, name, qtype) VALUES(?,?,?,?)", (code, skill, name, qtype))
     return code
 
 
 def delete_task_type(code):
     if code in {t[0] for t in BUILTIN_TASKS}:
         raise ValueError("Dạng bài dựng sẵn không xóa được")
-    n = q("SELECT COUNT(*) AS n FROM questions WHERE task=?", (code,), True)[0]["n"]
+    n = db.q("SELECT COUNT(*) AS n FROM questions WHERE task=?", (code,), True)[0]["n"]
     if n:
         raise ValueError(f"Còn {n} câu thuộc dạng bài này; đổi dạng bài của các câu đó trước")
-    q("DELETE FROM task_types WHERE code=?", (code,))
+    db.q("DELETE FROM task_types WHERE code=?", (code,))
 
 
 def resolve_task(value):
@@ -257,7 +249,7 @@ def guess_task(qtype, content, options, tags="", passage="", textbook="", has_au
 
 def classify_all(only_empty=True):
     """Gán dạng bài cho câu chưa có (only_empty) hoặc mọi câu. Trả về số câu đã gán."""
-    rows = q("""SELECT qs.id, qs.qtype, qs.content, qs.options, qs.tags, qs.media, qs.task, t.name AS textbook,
+    rows = db.q("""SELECT qs.id, qs.qtype, qs.content, qs.options, qs.tags, qs.media, qs.task, t.name AS textbook,
                 COALESCE(p.content, qs.passage, '') AS ptext, COALESCE(p.media, '[]') AS pmedia
                 FROM questions qs JOIN chapters ch ON ch.id = qs.chapter_id JOIN textbooks t ON t.id = ch.textbook_id
                 LEFT JOIN passages p ON p.id = qs.passage_id""" + (" WHERE qs.task = ''" if only_empty else ""), fetch=True)
@@ -268,7 +260,7 @@ def classify_all(only_empty=True):
                                       r["textbook"], audio)
     # một đoạn văn là một dạng bài: đoạn thông báo/bảng biểu có câu tra thông tin thì mọi câu hỏi nội dung của đoạn cũng là tra thông tin
     by_passage = {}
-    for r in q("SELECT id, passage_id, task FROM questions WHERE passage_id IS NOT NULL", fetch=True):
+    for r in db.q("SELECT id, passage_id, task FROM questions WHERE passage_id IS NOT NULL", fetch=True):
         by_passage.setdefault(r["passage_id"], []).append((r["id"], guessed.get(r["id"], r["task"])))
     for items in by_passage.values():
         if any(t == "doc-thongtin" for _, t in items):
@@ -277,7 +269,7 @@ def classify_all(only_empty=True):
                     guessed[qid] = "doc-thongtin"
     done = [(code, r["id"]) for r in rows for code in [guessed[r["id"]]] if code and code != r["task"]]
     if done:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
             conn.executemany("UPDATE questions SET task=? WHERE id=?", done)
             conn.commit()
     return len(done)
@@ -288,123 +280,52 @@ TEXTTS_ENGINES = ("voicevox", "aivis", "edge")
 
 
 # ---------------------------------------------------------------- database
-def q(sql, args=(), fetch=False):
-    with closing(sqlite3.connect(DB_PATH, timeout=15.0)) as conn:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 10000")
-        conn.execute("PRAGMA foreign_keys = ON")
-        cur = conn.execute(sql, args)
-        rows = [dict(r) for r in cur.fetchall()] if fetch else None
-        conn.commit()
-        return rows
+import runtime  # R3a: state đường dẫn (đọc tại call time)
+from runtime import (BASE, DATA_DIR, DB_PATH, MEDIA_DIR, RES_DIR, STATIC, TPL_DIR)  # noqa: F401  giá trị khởi tạo; code đọc runtime.*
+import db  # R3a: lớp CSDL
+from db import *  # noqa: F401,F403  (R3a: q/ensure_column/migrate_*)
 
 
 def needs_migration():
     """CSDL cũ: questions còn cột chapter dạng chữ, hoặc textbooks còn cột course_id (một giáo trình chỉ thuộc một học phần)."""
-    if not os.path.exists(DB_PATH):
+    if not os.path.exists(runtime.DB_PATH):
         return False
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         qcols = [r[1] for r in conn.execute("PRAGMA table_info(questions)")]
         tcols = [r[1] for r in conn.execute("PRAGMA table_info(textbooks)")]
     return "chapter" in qcols or "course_id" in tcols
 
 
-def backup_before_migration():
-    """Chép nguyên file CSDL trước khi nâng cấp cấu trúc, để có thể quay lại nếu có sự cố."""
-    backup_dir = os.path.join(os.path.dirname(DB_PATH), "backup")
-    os.makedirs(backup_dir, exist_ok=True)
-    dest = os.path.join(backup_dir, f"qbank_truoc_nang_cap_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
-    shutil.copy2(DB_PATH, dest)
-    print(f"Đã sao lưu CSDL trước khi nâng cấp: {dest}", flush=True)
 
 
-def migrate_textbook_links():
-    """Giáo trình dùng chung được nhiều học phần: textbooks không còn course_id, học phần nối với giáo trình
-    qua course_textbooks. Giáo trình trùng tên (tạo riêng ở nhiều học phần) được gộp vào bản có id nhỏ nhất:
-    chương trùng mã được gộp, câu và đoạn văn chuyển sang chương giữ lại. Không xóa câu hỏi nào."""
-    if not os.path.exists(DB_PATH):
-        return
-    with closing(sqlite3.connect(DB_PATH, isolation_level=None)) as conn:
-        conn.row_factory = sqlite3.Row
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(textbooks)")]
-        if "course_id" not in cols:
-            return
-        conn.execute("PRAGMA foreign_keys = OFF")  # bật lại sau khi xong; cần tắt để đổi bảng cha
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute("""CREATE TABLE IF NOT EXISTS course_textbooks(
-                    course_id INTEGER NOT NULL REFERENCES courses(id),
-                    textbook_id INTEGER NOT NULL REFERENCES textbooks(id),
-                    PRIMARY KEY(course_id, textbook_id))""")
-            rows = [dict(r) for r in conn.execute("SELECT id, course_id, name, code FROM textbooks ORDER BY id")]
-            keep = {}  # tên giáo trình -> id giữ lại (nhỏ nhất)
-            for r in rows:
-                keep.setdefault(r["name"], r["id"])
-            for r in rows:
-                tgt = keep[r["name"]]
-                if tgt == r["id"]:
-                    continue
-                print(f"Gộp giáo trình trùng tên '{r['name']}' (id {r['id']} -> {tgt})", flush=True)
-                if r["code"]:
-                    conn.execute("UPDATE textbooks SET code=? WHERE id=? AND code=''", (r["code"], tgt))
-                for ch in [dict(c) for c in conn.execute("SELECT id, code FROM chapters WHERE textbook_id=?", (r["id"],))]:
-                    same = conn.execute("SELECT id FROM chapters WHERE textbook_id=? AND code=?", (tgt, ch["code"])).fetchone()
-                    if same:  # chương trùng mã: chuyển câu và đoạn sang chương giữ lại
-                        conn.execute("UPDATE questions SET chapter_id=? WHERE chapter_id=?", (same[0], ch["id"]))
-                        conn.execute("UPDATE passages SET chapter_id=? WHERE chapter_id=?", (same[0], ch["id"]))
-                        conn.execute("DELETE FROM chapters WHERE id=?", (ch["id"],))
-                    else:
-                        conn.execute("UPDATE chapters SET textbook_id=? WHERE id=?", (tgt, ch["id"]))
-            for r in rows:  # mọi học phần từng chứa giáo trình (kể cả bản bị gộp) nay nối với giáo trình giữ lại
-                conn.execute("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)",
-                             (r["course_id"], keep[r["name"]]))
-            for r in rows:
-                if keep[r["name"]] != r["id"]:
-                    conn.execute("DELETE FROM textbooks WHERE id=?", (r["id"],))
-            conn.execute("""CREATE TABLE textbooks_new(
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL UNIQUE,
-                    code TEXT NOT NULL DEFAULT '')""")
-            conn.execute("INSERT INTO textbooks_new(id, name, code) SELECT id, name, code FROM textbooks")
-            conn.execute("DROP TABLE textbooks")
-            conn.execute("ALTER TABLE textbooks_new RENAME TO textbooks")
-            bad = conn.execute("PRAGMA foreign_key_check").fetchall()
-            if bad:
-                raise RuntimeError(f"Sai khóa ngoại sau khi nâng cấp: {len(bad)} dòng")
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-        finally:
-            conn.execute("PRAGMA foreign_keys = ON")
 
 
 def init_storage():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    os.makedirs(TPL_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(runtime.DB_PATH), exist_ok=True)
+    os.makedirs(runtime.TPL_DIR, exist_ok=True)
     if needs_migration():
-        backup_before_migration()
-    migrate_if_needed()
-    migrate_textbook_links()
-    q("""CREATE TABLE IF NOT EXISTS courses(
+        db.backup_before_migration()
+    db.migrate_if_needed()
+    db.migrate_textbook_links()
+    db.q("""CREATE TABLE IF NOT EXISTS courses(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             code TEXT NOT NULL DEFAULT '')""")
-    q("""CREATE TABLE IF NOT EXISTS textbooks(
+    db.q("""CREATE TABLE IF NOT EXISTS textbooks(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             code TEXT NOT NULL DEFAULT '')""")
-    q("""CREATE TABLE IF NOT EXISTS course_textbooks(
+    db.q("""CREATE TABLE IF NOT EXISTS course_textbooks(
             course_id INTEGER NOT NULL REFERENCES courses(id),
             textbook_id INTEGER NOT NULL REFERENCES textbooks(id),
             PRIMARY KEY(course_id, textbook_id))""")
-    q("""CREATE TABLE IF NOT EXISTS chapters(
+    db.q("""CREATE TABLE IF NOT EXISTS chapters(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             textbook_id INTEGER NOT NULL REFERENCES textbooks(id),
             code TEXT NOT NULL,
             title TEXT NOT NULL DEFAULT '',
             UNIQUE(textbook_id, code))""")
-    q("""CREATE TABLE IF NOT EXISTS questions(
+    db.q("""CREATE TABLE IF NOT EXISTS questions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             code TEXT,
             chapter_id INTEGER NOT NULL REFERENCES chapters(id),
@@ -414,71 +335,71 @@ def init_storage():
             options TEXT NOT NULL DEFAULT '[]',
             answer TEXT NOT NULL DEFAULT '',
             solution TEXT NOT NULL DEFAULT '')""")
-    q("""CREATE TABLE IF NOT EXISTS exam_usage(
+    db.q("""CREATE TABLE IF NOT EXISTS exam_usage(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             question_id INTEGER NOT NULL,
             exam_code TEXT NOT NULL,
             exam_name TEXT NOT NULL DEFAULT '',
             used_at TEXT NOT NULL)""")
-    q("""CREATE TABLE IF NOT EXISTS exam_configs(
+    db.q("""CREATE TABLE IF NOT EXISTS exam_configs(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             config TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT NOT NULL DEFAULT '')""")
-    q("""CREATE TABLE IF NOT EXISTS exam_exports(
+    db.q("""CREATE TABLE IF NOT EXISTS exam_exports(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at TEXT NOT NULL,
             name TEXT NOT NULL DEFAULT '',
             codes TEXT NOT NULL DEFAULT '',
             config TEXT NOT NULL DEFAULT '{}',
             data BLOB NOT NULL)""")
-    q("""CREATE TABLE IF NOT EXISTS question_results(
+    db.q("""CREATE TABLE IF NOT EXISTS question_results(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             question_id INTEGER NOT NULL,
             exam_code TEXT NOT NULL DEFAULT '',
             correct_pct REAL NOT NULL,
             recorded_at TEXT NOT NULL)""")
-    q("""CREATE TABLE IF NOT EXISTS passages(
+    db.q("""CREATE TABLE IF NOT EXISTS passages(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             code TEXT NOT NULL UNIQUE,
             chapter_id INTEGER NOT NULL REFERENCES chapters(id),
             content TEXT NOT NULL)""")
-    ensure_column("courses", "code", "TEXT NOT NULL DEFAULT ''")
-    ensure_column("questions", "passage_id", "INTEGER REFERENCES passages(id)")
-    ensure_column("questions", "word_limit", "INTEGER NOT NULL DEFAULT 0")  # điền từ: số từ tối đa (0 = không giới hạn)
-    ensure_column("courses", "exam_meta", "TEXT NOT NULL DEFAULT '{}'")
-    ensure_column("textbooks", "code", "TEXT NOT NULL DEFAULT ''")
-    ensure_column("chapters", "scope", "TEXT NOT NULL DEFAULT '{}'")  # phạm vi từ vựng/ngữ pháp/Kanji/JLPT của chương
-    ensure_column("questions", "code", "TEXT")
-    ensure_column("questions", "passage", "TEXT NOT NULL DEFAULT ''")
-    ensure_column("questions", "points", "REAL")  # điểm câu hỏi, không bắt buộc
-    ensure_column("questions", "clo", "TEXT NOT NULL DEFAULT ''")  # chuẩn đầu ra học phần, ví dụ CLO1
-    ensure_column("questions", "rubric", "TEXT NOT NULL DEFAULT ''")  # tự luận: tiêu chí × 5 mức (JSON)
-    ensure_column("questions", "tags", "TEXT NOT NULL DEFAULT ''")  # thẻ, lưu dạng ",thẻ1,thẻ2,"
+    db.ensure_column("courses", "code", "TEXT NOT NULL DEFAULT ''")
+    db.ensure_column("questions", "passage_id", "INTEGER REFERENCES passages(id)")
+    db.ensure_column("questions", "word_limit", "INTEGER NOT NULL DEFAULT 0")  # điền từ: số từ tối đa (0 = không giới hạn)
+    db.ensure_column("courses", "exam_meta", "TEXT NOT NULL DEFAULT '{}'")
+    db.ensure_column("textbooks", "code", "TEXT NOT NULL DEFAULT ''")
+    db.ensure_column("chapters", "scope", "TEXT NOT NULL DEFAULT '{}'")  # phạm vi từ vựng/ngữ pháp/Kanji/JLPT của chương
+    db.ensure_column("questions", "code", "TEXT")
+    db.ensure_column("questions", "passage", "TEXT NOT NULL DEFAULT ''")
+    db.ensure_column("questions", "points", "REAL")  # điểm câu hỏi, không bắt buộc
+    db.ensure_column("questions", "clo", "TEXT NOT NULL DEFAULT ''")  # chuẩn đầu ra học phần, ví dụ CLO1
+    db.ensure_column("questions", "rubric", "TEXT NOT NULL DEFAULT ''")  # tự luận: tiêu chí × 5 mức (JSON)
+    db.ensure_column("questions", "tags", "TEXT NOT NULL DEFAULT ''")  # thẻ, lưu dạng ",thẻ1,thẻ2,"
     # PR-R1: phân loại JLPT (N5..N1) và phần thi (moji/goi/dokkai/choukai...) ngay trên câu hỏi.
     # Idempotent: ensure_column chỉ ALTER khi cột chưa có, gọi lại nhiều lần vẫn an toàn.
-    ensure_column("questions", "jlpt_level", "TEXT NOT NULL DEFAULT ''")
-    ensure_column("questions", "section", "TEXT NOT NULL DEFAULT ''")
-    ensure_column("questions", "media", "TEXT NOT NULL DEFAULT '[]'")  # [{kind, file, name, tts?}]
-    ensure_column("questions", "transcript", "TEXT NOT NULL DEFAULT ''")  # câu nghe: kịch bản/lời thoại (furigana {漢|かな})
-    ensure_column("questions", "translation", "TEXT NOT NULL DEFAULT ''")  # bản dịch tiếng Việt của transcript
-    ensure_column("passages", "media", "TEXT NOT NULL DEFAULT '[]'")  # âm thanh/hình dùng chung cho mọi câu của đoạn
+    db.ensure_column("questions", "jlpt_level", "TEXT NOT NULL DEFAULT ''")
+    db.ensure_column("questions", "section", "TEXT NOT NULL DEFAULT ''")
+    db.ensure_column("questions", "media", "TEXT NOT NULL DEFAULT '[]'")  # [{kind, file, name, tts?}]
+    db.ensure_column("questions", "transcript", "TEXT NOT NULL DEFAULT ''")  # câu nghe: kịch bản/lời thoại (furigana {漢|かな})
+    db.ensure_column("questions", "translation", "TEXT NOT NULL DEFAULT ''")  # bản dịch tiếng Việt của transcript
+    db.ensure_column("passages", "media", "TEXT NOT NULL DEFAULT '[]'")  # âm thanh/hình dùng chung cho mọi câu của đoạn
     # câu có sẵn từ trước được coi là đã duyệt, để đề đang dùng không bị thiếu câu
-    ensure_column("questions", "status", "TEXT NOT NULL DEFAULT 'da_duyet'")
-    q("""CREATE TABLE IF NOT EXISTS task_types(
+    db.ensure_column("questions", "status", "TEXT NOT NULL DEFAULT 'da_duyet'")
+    db.q("""CREATE TABLE IF NOT EXISTS task_types(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             code TEXT NOT NULL UNIQUE,
             skill TEXT NOT NULL DEFAULT 'khac',
             name TEXT NOT NULL,
             qtype TEXT NOT NULL DEFAULT 'TN')""")
     # dạng bài (mã trong danh mục, '' = chưa phân loại); lần đầu thêm cột thì tự đoán cho mọi câu đã có
-    new_task_col = ensure_column("questions", "task", "TEXT NOT NULL DEFAULT ''")
-    q("""CREATE TABLE IF NOT EXISTS trash(
+    new_task_col = db.ensure_column("questions", "task", "TEXT NOT NULL DEFAULT ''")
+    db.q("""CREATE TABLE IF NOT EXISTS trash(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             deleted_at TEXT NOT NULL,
             code TEXT NOT NULL DEFAULT '',
             item TEXT NOT NULL)""")
-    q("""CREATE TABLE IF NOT EXISTS exam_sessions(
+    db.q("""CREATE TABLE IF NOT EXISTS exam_sessions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             code TEXT NOT NULL UNIQUE,
             title TEXT NOT NULL,
@@ -493,16 +414,16 @@ def init_storage():
             blur_grace_sec INTEGER NOT NULL DEFAULT 3,
             created_at TEXT NOT NULL,
             closed_at TEXT NOT NULL DEFAULT '')""")
-    ensure_column("exam_sessions", "show_result", "TEXT NOT NULL DEFAULT 'none'")
-    ensure_column("exam_sessions", "strict_cheat", "INTEGER NOT NULL DEFAULT 1")
-    ensure_column("exam_sessions", "blur_grace_sec", "INTEGER NOT NULL DEFAULT 3")
-    q("""CREATE TABLE IF NOT EXISTS session_roster(
+    db.ensure_column("exam_sessions", "show_result", "TEXT NOT NULL DEFAULT 'none'")
+    db.ensure_column("exam_sessions", "strict_cheat", "INTEGER NOT NULL DEFAULT 1")
+    db.ensure_column("exam_sessions", "blur_grace_sec", "INTEGER NOT NULL DEFAULT 3")
+    db.q("""CREATE TABLE IF NOT EXISTS session_roster(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id INTEGER NOT NULL REFERENCES exam_sessions(id),
             student_code TEXT NOT NULL,
             student_name TEXT NOT NULL DEFAULT '',
             UNIQUE(session_id, student_code))""")
-    q("""CREATE TABLE IF NOT EXISTS student_attempts(
+    db.q("""CREATE TABLE IF NOT EXISTS student_attempts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id INTEGER NOT NULL REFERENCES exam_sessions(id),
             student_code TEXT NOT NULL,
@@ -522,37 +443,37 @@ def init_storage():
             telemetry_json TEXT NOT NULL DEFAULT '{}',
             UNIQUE(session_id, student_code))""")
     try:
-        q("ALTER TABLE student_attempts ADD COLUMN telemetry_json TEXT NOT NULL DEFAULT '{}'")
+        db.q("ALTER TABLE student_attempts ADD COLUMN telemetry_json TEXT NOT NULL DEFAULT '{}'")
     except sqlite3.OperationalError:
         pass
-    q("""CREATE TABLE IF NOT EXISTS violation_logs(
+    db.q("""CREATE TABLE IF NOT EXISTS violation_logs(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             attempt_id INTEGER NOT NULL REFERENCES student_attempts(id),
             event_type TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL)""")
     try:
-        q("PRAGMA journal_mode = WAL")
-        q("PRAGMA synchronous = NORMAL")
+        db.q("PRAGMA journal_mode = WAL")
+        db.q("PRAGMA synchronous = NORMAL")
     except sqlite3.OperationalError:
         pass
-    migrate_passages()
-    q("CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_code ON questions(code)")
-    for r in q("SELECT id FROM questions WHERE code IS NULL OR code=''", fetch=True):
-        q("UPDATE questions SET code=? WHERE id=?", (make_code(r["id"]), r["id"]))
+    db.migrate_passages()
+    db.q("CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_code ON questions(code)")
+    for r in db.q("SELECT id FROM questions WHERE code IS NULL OR code=''", fetch=True):
+        db.q("UPDATE questions SET code=? WHERE id=?", (make_code(r["id"]), r["id"]))
     if new_task_col:
         classify_all()
     # mẫu đi kèm bản đóng gói: chép vào thư mục dữ liệu nếu chưa có, để người dùng sửa được
     bundled = os.path.join(RES_DIR, "templates")
-    if os.path.abspath(bundled) != os.path.abspath(TPL_DIR) and os.path.isdir(bundled):
+    if os.path.abspath(bundled) != os.path.abspath(runtime.TPL_DIR) and os.path.isdir(bundled):
         for f in os.listdir(bundled):
-            if f.endswith(".docx") and not os.path.exists(os.path.join(TPL_DIR, f)):
-                shutil.copy(os.path.join(bundled, f), os.path.join(TPL_DIR, f))
-    if not any(f.endswith(".docx") for f in os.listdir(TPL_DIR)):
+            if f.endswith(".docx") and not os.path.exists(os.path.join(runtime.TPL_DIR, f)):
+                shutil.copy(os.path.join(bundled, f), os.path.join(runtime.TPL_DIR, f))
+    if not any(f.endswith(".docx") for f in os.listdir(runtime.TPL_DIR)):
         make_sample_templates()
-    if not os.path.exists(os.path.join(TPL_DIR, "de_thi_chuan.docx")):
+    if not os.path.exists(os.path.join(runtime.TPL_DIR, "de_thi_chuan.docx")):
         make_official_templates()
-    if not os.path.exists(os.path.join(TPL_DIR, MC_TEMPLATE)):
+    if not os.path.exists(os.path.join(runtime.TPL_DIR, MC_TEMPLATE)):
         make_mc_template()
 
 
@@ -614,16 +535,16 @@ def textts_audio(script, engine="aivis", level=None):
         raise ValueError("Không tải được file âm thanh từ textts")
     if len(audio) > MEDIA_MAX["audio"]:
         raise ValueError("File âm thanh quá lớn (tối đa 15 MB)")
-    os.makedirs(MEDIA_DIR, exist_ok=True)
+    os.makedirs(runtime.MEDIA_DIR, exist_ok=True)
     fname = f"{os.urandom(16).hex()}.mp3"
-    with open(os.path.join(MEDIA_DIR, fname), "wb") as f:
+    with open(os.path.join(runtime.MEDIA_DIR, fname), "wb") as f:
         f.write(audio)
     return {"kind": "audio", "file": fname, "name": f"{stem}.mp3", "duration_s": res.get("duration_s"),
             "tts": norm_tts({"script": raw_script, "engine": engine, "level": level})}
 
 
 def _audio_of(media):
-    return [m for m in media or [] if m["kind"] == "audio" and os.path.isfile(os.path.join(MEDIA_DIR, m["file"]))]
+    return [m for m in media or [] if m["kind"] == "audio" and os.path.isfile(os.path.join(runtime.MEDIA_DIR, m["file"]))]
 
 
 def listening_segments(flat, repeat=1, answer_s=10, gap_ms=1500):
@@ -659,7 +580,7 @@ def listening_segments(flat, repeat=1, answer_s=10, gap_ms=1500):
         out = []
         for r in range(repeat):
             for m in files:
-                with open(os.path.join(MEDIA_DIR, m["file"]), "rb") as f:
+                with open(os.path.join(runtime.MEDIA_DIR, m["file"]), "rb") as f:
                     out.append({"type": "audio", "format": m["file"].rsplit(".", 1)[1],
                                 "audio_b64": base64.b64encode(f.read()).decode()})
                 out.append(pause(gap_ms))
@@ -740,27 +661,21 @@ def listening_track(code, flat, opts):
     return data
 
 
-def migrate_passages():
-    """Đoạn văn cũ (chữ giống hệt trong cùng chương) thành đối tượng riêng có mã. Chạy lại an toàn."""
-    for r in q("SELECT DISTINCT chapter_id, passage FROM questions WHERE passage <> '' AND passage_id IS NULL", fetch=True):
-        pid = resolve_passage(r["chapter_id"], r["passage"])
-        q("UPDATE questions SET passage_id=? WHERE chapter_id=? AND passage=? AND passage_id IS NULL",
-          (pid, r["chapter_id"], r["passage"]))
 
 
 def passage_code(chapter_id):
     """Mã đoạn văn dạng HọcPhần-GiáoTrình-Chương-Pnnn, ví dụ N4-MN1-B01-P001."""
-    r = q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
+    r = db.q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
              FROM chapters ch JOIN textbooks t ON t.id=ch.textbook_id
              WHERE ch.id=?""", (chapter_id,), True)[0]
     co = chapter_course(r["tid"], r["tcode"], r["chcode"])
     hp = co["code"] or f"HP{co['id']}"
     gt = r["tcode"] or f"GT{r['tid']}"
     prefix = re.sub(r"\s+", "_", f"{hp}-{gt}-{r['chcode']}")
-    n = q("SELECT COUNT(*) AS n FROM passages WHERE chapter_id=?", (chapter_id,), True)[0]["n"] + 1
+    n = db.q("SELECT COUNT(*) AS n FROM passages WHERE chapter_id=?", (chapter_id,), True)[0]["n"] + 1
     while True:
         code = f"{prefix}-P{n:03d}"
-        if not q("SELECT 1 FROM passages WHERE code=?", (code,), True):
+        if not db.q("SELECT 1 FROM passages WHERE code=?", (code,), True):
             return code
         n += 1
 
@@ -792,64 +707,18 @@ def resolve_passage(chapter_id, text):
     text = (text or "").strip()
     if not text:
         return None
-    hit = q("SELECT id FROM passages WHERE chapter_id=? AND content=?", (int(chapter_id), text), True)
+    hit = db.q("SELECT id FROM passages WHERE chapter_id=? AND content=?", (int(chapter_id), text), True)
     if hit:
         return hit[0]["id"]
     code = passage_code(int(chapter_id))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         cur = conn.execute("INSERT INTO passages(code, chapter_id, content) VALUES(?,?,?)", (code, int(chapter_id), text))
         conn.commit()
         return cur.lastrowid
 
 
-def ensure_column(table, col, decl):
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
-        if col not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-            conn.commit()
-            return True
-    return False
 
 
-def migrate_if_needed():
-    """Chuyển CSDL cũ (questions có cột chapter dạng chữ) sang cấu trúc học phần/giáo trình/chương."""
-    if not os.path.exists(DB_PATH):
-        return
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(questions)")]
-        if "chapter" not in cols:
-            return
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute("ALTER TABLE questions RENAME TO questions_old")
-        conn.commit()
-    q("""CREATE TABLE courses(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)""")
-    q("""CREATE TABLE textbooks(id INTEGER PRIMARY KEY AUTOINCREMENT,
-            course_id INTEGER NOT NULL REFERENCES courses(id), name TEXT NOT NULL, UNIQUE(course_id, name))""")
-    q("""CREATE TABLE chapters(id INTEGER PRIMARY KEY AUTOINCREMENT,
-            textbook_id INTEGER NOT NULL REFERENCES textbooks(id), code TEXT NOT NULL,
-            title TEXT NOT NULL DEFAULT '', UNIQUE(textbook_id, code))""")
-    q("""CREATE TABLE questions(id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chapter_id INTEGER NOT NULL REFERENCES chapters(id), bloom INTEGER NOT NULL,
-            qtype TEXT NOT NULL DEFAULT 'TN', content TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]',
-            answer TEXT NOT NULL DEFAULT '', solution TEXT NOT NULL DEFAULT '')""")
-    migrate_textbook_links()  # đưa textbooks về cấu trúc nhiều-nhiều trước khi ghi dữ liệu mới
-    # Dữ liệu cũ không có học phần/giáo trình: đưa vào một nhóm "Chưa phân loại" để người dùng gán lại.
-    # Mỗi mã chương cũ thành một chương trong giáo trình "Chưa phân loại"
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        codes = [r[0] for r in conn.execute("SELECT DISTINCT chapter FROM questions_old")]
-    for code in codes:
-        ensure_chapter(DEFAULT_COURSE, DEFAULT_COURSE, code)
-    q("""INSERT INTO questions(id, chapter_id, bloom, qtype, content, options, answer, solution)
-         SELECT o.id, (SELECT c.id FROM chapters c JOIN textbooks t ON t.id=c.textbook_id
-                       JOIN course_textbooks ct ON ct.textbook_id=t.id JOIN courses co ON co.id=ct.course_id
-                       WHERE co.name=? AND t.name=? AND c.code=o.chapter),
-                o.bloom, o.qtype, o.content, o.options, o.answer, o.solution
-         FROM questions_old o""", (DEFAULT_COURSE, DEFAULT_COURSE))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute("DROP TABLE questions_old")
-        conn.commit()
 
 
 # ---------------------------------------------------------------- hierarchy helpers
@@ -871,7 +740,7 @@ QUESTION_SQL = f"""SELECT qs.*, ch.code AS chapter_code, ch.title AS chapter_tit
 
 def textbook_course(textbook_id):
     """Học phần đại diện của giáo trình (dùng cho tiền tố mã câu/đoạn): {id, code} hoặc {id: 0, code: ''}."""
-    r = q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
+    r = db.q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
              WHERE ct.textbook_id=? ORDER BY co.id LIMIT 1""", (int(textbook_id),), True)
     return r[0] if r else {"id": 0, "code": ""}
 
@@ -900,7 +769,7 @@ def chapter_course(textbook_id, tcode="", chcode=""):
     """Xác định học phần đại diện của một chương cụ thể (ưu tiên học phần theo lộ trình nếu giáo trình dùng chung)."""
     target = _infer_target_course_code(tcode, chcode)
     if target:
-        r = q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
+        r = db.q("""SELECT co.id, co.code FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
                  WHERE ct.textbook_id=? AND UPPER(co.code)=? LIMIT 1""", (int(textbook_id), target), True)
         if r:
             return r[0]
@@ -911,18 +780,18 @@ def ensure_chapter(courses, textbook, code, title=""):
     """Tìm hoặc tạo học phần/giáo trình/chương theo tên; giáo trình được nối với mọi học phần trong `courses`.
     Giáo trình trùng tên dùng chung, không tạo bản mới. Trả về id chương."""
     names = [courses] if isinstance(courses, str) else list(courses)
-    q("INSERT OR IGNORE INTO textbooks(name) VALUES(?)", (textbook,))
-    tid = q("SELECT id FROM textbooks WHERE name=?", (textbook,), True)[0]["id"]
+    db.q("INSERT OR IGNORE INTO textbooks(name) VALUES(?)", (textbook,))
+    tid = db.q("SELECT id FROM textbooks WHERE name=?", (textbook,), True)[0]["id"]
     for course in names:
-        q("INSERT OR IGNORE INTO courses(name) VALUES(?)", (course,))
-        cid = q("SELECT id FROM courses WHERE name=?", (course,), True)[0]["id"]
-        q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)", (cid, tid))
-    q("INSERT OR IGNORE INTO chapters(textbook_id, code, title) VALUES(?, ?, ?)", (tid, code, title))
-    return q("SELECT id FROM chapters WHERE textbook_id=? AND code=?", (tid, code), True)[0]["id"]
+        db.q("INSERT OR IGNORE INTO courses(name) VALUES(?)", (course,))
+        cid = db.q("SELECT id FROM courses WHERE name=?", (course,), True)[0]["id"]
+        db.q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)", (cid, tid))
+    db.q("INSERT OR IGNORE INTO chapters(textbook_id, code, title) VALUES(?, ?, ?)", (tid, code, title))
+    return db.q("SELECT id FROM chapters WHERE textbook_id=? AND code=?", (tid, code), True)[0]["id"]
 
 
 def chapter_label(chapter_id):
-    rows = q(f"""SELECT ({CHAPTER_LABEL}) AS label FROM chapters ch
+    rows = db.q(f"""SELECT ({CHAPTER_LABEL}) AS label FROM chapters ch
                  JOIN textbooks t ON t.id=ch.textbook_id
                  WHERE ch.id=?""", (chapter_id,), True)
     return rows[0]["label"] if rows else f"chương #{chapter_id}"
@@ -936,7 +805,7 @@ def _audio_files(media):
     """File nghe còn tồn tại trong media: [{file, url, name, script}] (script = kịch bản textts nếu có)."""
     out = []
     for m in media or []:
-        if m.get("kind") == "audio" and os.path.isfile(os.path.join(MEDIA_DIR, m["file"])):
+        if m.get("kind") == "audio" and os.path.isfile(os.path.join(runtime.MEDIA_DIR, m["file"])):
             out.append({"file": m["file"], "url": f"/media/{m['file']}", "name": m.get("name", m["file"]),
                         "script": (m.get("tts") or {}).get("script", "")})
     return out
@@ -994,7 +863,7 @@ def _infer_listening_level(row, media):
 def listening_sets():
     """Các chương có ít nhất một câu có file nghe (của câu hoặc của đoạn văn); bài thiếu audio bị ẩn."""
     sets = {}
-    for r in q(QUESTION_SQL + " ORDER BY t.name, ch.code, qs.id", fetch=True):
+    for r in db.q(QUESTION_SQL + " ORDER BY t.name, ch.code, qs.id", fetch=True):
         own_media = json.loads(r["media"] or "[]")
         shared_media = passage_media(r["passage_id"])
         if not _audio_files(own_media) and not _audio_files(shared_media):
@@ -1015,7 +884,7 @@ def listening_sets():
 
 def listening_set(chapter_id):
     """Toàn bộ câu của chương theo thứ tự nghe; chỉ giữ câu có audio."""
-    rows = q(QUESTION_SQL + " WHERE qs.chapter_id=? ORDER BY qs.id", (chapter_id,), fetch=True)
+    rows = db.q(QUESTION_SQL + " WHERE qs.chapter_id=? ORDER BY qs.id", (chapter_id,), fetch=True)
     items = [listening_item(r) for r in rows]
     items = [i for i in items if i["audio"]]
     if not items:
@@ -1024,20 +893,20 @@ def listening_set(chapter_id):
 
 
 def get_tree():
-    courses = q("SELECT id, name, code, exam_meta FROM courses ORDER BY name", fetch=True)
+    courses = db.q("SELECT id, name, code, exam_meta FROM courses ORDER BY name", fetch=True)
     for c in courses:
         try:
             c["exam_meta"] = json.loads(c["exam_meta"] or "{}")
         except ValueError:
             c["exam_meta"] = {}
-    textbooks = q("SELECT id, name, code FROM textbooks ORDER BY name", fetch=True)
+    textbooks = db.q("SELECT id, name, code FROM textbooks ORDER BY name", fetch=True)
     links = {}  # giáo trình -> danh sách id học phần (theo thứ tự id)
-    for r in q("SELECT course_id, textbook_id FROM course_textbooks ORDER BY course_id", fetch=True):
+    for r in db.q("SELECT course_id, textbook_id FROM course_textbooks ORDER BY course_id", fetch=True):
         links.setdefault(r["textbook_id"], []).append(r["course_id"])
     for t in textbooks:
         t["course_ids"] = links.get(t["id"], [])
         t["course_id"] = t["course_ids"][0] if t["course_ids"] else 0  # học phần đại diện (id nhỏ nhất)
-    chapters = q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
+    chapters = db.q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
                     (SELECT COUNT(*) FROM questions qs WHERE qs.chapter_id = ch.id) AS count
                     FROM chapters ch ORDER BY ch.code""", fetch=True)
     for ch in chapters:
@@ -1092,7 +961,7 @@ def norm_media(value):
     out = []
     for m in value or []:
         f = str((m or {}).get("file", ""))
-        if not MEDIA_NAME.fullmatch(f) or not os.path.isfile(os.path.join(MEDIA_DIR, f)):
+        if not MEDIA_NAME.fullmatch(f) or not os.path.isfile(os.path.join(runtime.MEDIA_DIR, f)):
             raise ValueError("File đính kèm không còn tồn tại, hãy tải lên lại")
         item = {"kind": MEDIA_EXT[f.rsplit(".", 1)[1]], "file": f, "name": str(m.get("name", f))[:120]}
         tts = norm_tts(m.get("tts"))
@@ -1136,7 +1005,7 @@ def clean_question(data):
         chapter_id = int(data.get("chapter_id", 0))
     except (TypeError, ValueError):
         raise ValueError("Thiếu chương của câu hỏi")
-    if not q("SELECT id FROM chapters WHERE id=?", (chapter_id,), True):
+    if not db.q("SELECT id FROM chapters WHERE id=?", (chapter_id,), True):
         raise ValueError("Chương không tồn tại")
     content = str(data.get("content", "")).strip()
     qtype = str(data.get("qtype", "TN")).upper()
@@ -1166,7 +1035,7 @@ def clean_question(data):
     section = str(data.get("section") or "").strip().lower()[:32]
     task = resolve_task(data.get("task"))
     if not task:  # chưa chọn dạng bài: đoán từ câu lệnh, phương án, đoạn văn, giáo trình
-        tb = q("SELECT t.name FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id WHERE ch.id=?", (chapter_id,), True)
+        tb = db.q("SELECT t.name FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id WHERE ch.id=?", (chapter_id,), True)
         audio = any(m["kind"] == "audio" for m in media) or \
             any(m.get("kind") == "audio" for m in (data.get("passage_media") or []) if isinstance(m, dict))
         task = guess_task(qtype, content, options, tags_norm, passage, (tb[0].get("name") or "") if tb else "", audio)
@@ -1264,19 +1133,19 @@ def passage_media(pid):
     """File đính kèm của đoạn văn (dùng chung cho các câu thuộc đoạn)."""
     if not pid:
         return []
-    row = q("SELECT media FROM passages WHERE id=?", (int(pid),), True)
+    row = db.q("SELECT media FROM passages WHERE id=?", (int(pid),), True)
     return json.loads(row[0]["media"] or "[]") if row else []
 
 
 def set_passage_media(pid, media):
     if pid:
-        q("UPDATE passages SET media=? WHERE id=?", (json.dumps(norm_media(media), ensure_ascii=False), int(pid)))
+        db.q("UPDATE passages SET media=? WHERE id=?", (json.dumps(norm_media(media), ensure_ascii=False), int(pid)))
 
 
 def save_passage_media(question_id, body):
     """Ghi file đính kèm của đoạn văn khi lưu câu (chỉ khi form gửi kèm passage_media)."""
     if isinstance(body.get("passage_media"), list):
-        row = q("SELECT passage_id FROM questions WHERE id=?", (int(question_id),), True)
+        row = db.q("SELECT passage_id FROM questions WHERE id=?", (int(question_id),), True)
         if row and row[0]["passage_id"]:
             set_passage_media(row[0]["passage_id"], body["passage_media"])
 
@@ -1285,8 +1154,8 @@ def make_code(question_id_or_none, chapter_id=None):
     """Mã câu hỏi ổn định, dạng HọcPhần-GiáoTrình-Chương-Số (ví dụ N5-MN1-B03-001).
     Mã được gán khi tạo câu và không đổi sau đó. Số tăng theo từng chương, bỏ qua mã đã có."""
     if chapter_id is None:  # gọi khi nâng cấp CSDL: lấy chương của câu
-        chapter_id = q("SELECT chapter_id FROM questions WHERE id=?", (question_id_or_none,), True)[0]["chapter_id"]
-    r = q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
+        chapter_id = db.q("SELECT chapter_id FROM questions WHERE id=?", (question_id_or_none,), True)[0]["chapter_id"]
+    r = db.q("""SELECT ch.code AS chcode, t.id AS tid, t.code AS tcode
              FROM chapters ch JOIN textbooks t ON t.id=ch.textbook_id
              WHERE ch.id=?""", (chapter_id,), True)[0]
     co = chapter_course(r["tid"], r["tcode"], r["chcode"])
@@ -1294,13 +1163,13 @@ def make_code(question_id_or_none, chapter_id=None):
     gt = r["tcode"] or f"GT{r['tid']}"
     prefix = re.sub(r"\s+", "_", f"{hp}-{gt}-{r['chcode']}")
     # số kế tiếp sau số lớn nhất đã dùng (cả câu trong thùng rác), để mã đã cấp không bị cấp lại
-    taken = [r["code"] for r in q("SELECT code FROM questions WHERE code LIKE ?", (prefix + "-%",), True)]
-    taken += [r["code"] for r in q("SELECT code FROM trash WHERE code LIKE ?", (prefix + "-%",), True)]
+    taken = [r["code"] for r in db.q("SELECT code FROM questions WHERE code LIKE ?", (prefix + "-%",), True)]
+    taken += [r["code"] for r in db.q("SELECT code FROM trash WHERE code LIKE ?", (prefix + "-%",), True)]
     nums = [int(c[len(prefix) + 1:]) for c in taken if c[len(prefix) + 1:].isdigit()]
     n = max(nums, default=0) + 1
     while True:
         code = f"{prefix}-{n:03d}"
-        if not q("SELECT 1 FROM questions WHERE code=?", (code,), True):
+        if not db.q("SELECT 1 FROM questions WHERE code=?", (code,), True):
             return code
         n += 1
 
@@ -1309,7 +1178,7 @@ def merge_questions(keep, removes):
     """Xóa các câu trùng nội dung với câu giữ lại; chuyển lịch sử dùng sang câu giữ."""
     if not removes:
         raise ValueError("Chưa chọn câu nào để xóa")
-    rows = {r["id"]: r for r in q("SELECT id, content, options FROM questions WHERE id IN (%s)"
+    rows = {r["id"]: r for r in db.q("SELECT id, content, options FROM questions WHERE id IN (%s)"
                                   % ",".join("?" * (len(removes) + 1)), [keep] + removes, fetch=True)}
     if keep not in rows:
         raise ValueError("Câu giữ lại không tồn tại")
@@ -1319,7 +1188,7 @@ def merge_questions(keep, removes):
     for rid in removes:
         if dup_key(rows[rid]["content"], json.loads(rows[rid]["options"])) != key:
             raise ValueError(f"Câu {code_of(rid)} không trùng nội dung với câu {code_of(keep)}, không thể gộp")
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         ph = ",".join("?" * len(removes))
         conn.execute(f"UPDATE exam_usage SET question_id=? WHERE question_id IN ({ph})", [keep] + removes)
@@ -1345,11 +1214,11 @@ def auto_merge_same_chapter():
 def insert_q(payload, keep_code=None):
     """Thêm câu hỏi (có gán mã), trả về id mới. keep_code: giữ mã cũ nếu chưa có câu nào dùng mã đó (hoàn tác xóa)."""
     code = None
-    if keep_code and not q("SELECT id FROM questions WHERE code=?", (keep_code,), fetch=True):
+    if keep_code and not db.q("SELECT id FROM questions WHERE code=?", (keep_code,), fetch=True):
         code = keep_code
     payload = dict(payload, code=code or make_code(None, payload["chapter_id"]),
                    passage_id=resolve_passage(payload["chapter_id"], payload.get("passage")))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         cur = conn.execute(INSERT_Q, payload)
         conn.commit()
@@ -1361,7 +1230,7 @@ def code_of(qid):
     """Mã câu để hiển thị cho người dùng, thay cho số id nội bộ. Giá trị không phải id (nhãn dòng khi xem trước) được giữ nguyên."""
     if not isinstance(qid, int):
         return str(qid)
-    rows = q("SELECT code FROM questions WHERE id=?", (qid,), True)
+    rows = db.q("SELECT code FROM questions WHERE id=?", (qid,), True)
     return rows[0]["code"] if rows else "(đã xóa)"
 
 
@@ -1377,7 +1246,7 @@ def dup_key(content, options):
 def dup_index():
     """key -> [(id, chapter_id, nội dung)] cho toàn bộ ngân hàng."""
     index = {}
-    for r in q("SELECT id, chapter_id, content, options FROM questions", fetch=True):
+    for r in db.q("SELECT id, chapter_id, content, options FROM questions", fetch=True):
         key = dup_key(r["content"], json.loads(r["options"]))
         index.setdefault(key, []).append((r["id"], r["chapter_id"], r["content"]))
     return index
@@ -1395,13 +1264,13 @@ def check_duplicate(index, payload):
 # ---------------------------------------------------------------- lịch sử dùng câu
 def usage_map():
     """question_id -> thời điểm dùng gần nhất (ISO), để ưu tiên câu chưa dùng."""
-    return {r["question_id"]: r["last"] for r in q(
+    return {r["question_id"]: r["last"] for r in db.q(
         "SELECT question_id, MAX(used_at) AS last FROM exam_usage GROUP BY question_id", fetch=True)}
 
 
 def usage_counts():
     """question_id -> số lần đã ra đề (mỗi lần xuất đếm một lần)."""
-    return {r["question_id"]: r["n"] for r in q(
+    return {r["question_id"]: r["n"] for r in db.q(
         "SELECT question_id, COUNT(DISTINCT used_at) AS n FROM exam_usage GROUP BY question_id", fetch=True)}
 
 
@@ -1409,7 +1278,7 @@ def record_usage(rows):
     """rows: [(question_id, exam_code, exam_name, used_at)]"""
     if not rows:
         return
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.executemany("INSERT INTO exam_usage(question_id, exam_code, exam_name, used_at) VALUES(?,?,?,?)", rows)
         conn.commit()
 
@@ -1559,7 +1428,7 @@ def plan_chapters(rows, textbook_id):
         for i, h in enumerate(head):
             if h in CHAPTER_TITLE_HEADERS:
                 title_col = i
-    existing = {r["code"] for r in q("SELECT code FROM chapters WHERE textbook_id=?", (textbook_id,), True)}
+    existing = {r["code"] for r in db.q("SELECT code FROM chapters WHERE textbook_id=?", (textbook_id,), True)}
     seen, out = set(), []
     for n, cells in enumerate(rows, start=1):
         if header and n == 1:
@@ -1588,7 +1457,7 @@ def import_chapters(rows, textbook_id, dry_run=False):
     plan = plan_chapters(rows, textbook_id)
     counts = {k: sum(1 for r in plan if r["status"] == k) for k in ("thêm", "bỏ qua", "lỗi")}
     if not dry_run and counts["thêm"]:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
             conn.executemany("INSERT INTO chapters(textbook_id, code, title) VALUES(?, ?, ?)",
                              [(textbook_id, r["code"], r["title"]) for r in plan if r["status"] == "thêm"])
             conn.commit()
@@ -1604,7 +1473,7 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
     Dòng đầu là tiêu đề cột; cột nhận diện theo tên nên thứ tự cột tùy ý.
     Bắt buộc: Mã chương, Nội dung, Đáp án, Loại, Mức. Tùy chọn: Đoạn văn, Lời giải.
     Mã chương phải đã có trong giáo trình được chọn; không tự tạo chương mới."""
-    chapter_by_code = {r["code"]: r["id"] for r in q(
+    chapter_by_code = {r["code"]: r["id"] for r in db.q(
         "SELECT id, code FROM chapters WHERE textbook_id=?", (textbook_id,), True)}
     added, updated, errors, skipped, warnings = 0, 0, [], [], []
     rows_out = []  # xem trước: trạng thái từng dòng
@@ -1682,20 +1551,20 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                     "status": STATUS_IMPORT.get(get("status").strip().lower(), ""),
                 })
                 qcode = get("ma_cau")
-                hit = q("""SELECT qs.id, ch.textbook_id FROM questions qs JOIN chapters ch ON ch.id = qs.chapter_id
+                hit = db.q("""SELECT qs.id, ch.textbook_id FROM questions qs JOIN chapters ch ON ch.id = qs.chapter_id
                            WHERE qs.code = ?""", (qcode,), True) if qcode else []
                 upd = hit[0] if hit else None
                 if upd and upd["textbook_id"] != textbook_id:
                     raise ValueError(f"câu {qcode} thuộc giáo trình khác, không cập nhật từ file này")
                 if upd and not get("dang_bai"):  # cột Dạng bài trống khi cập nhật: giữ dạng bài đang có
-                    old_task = q("SELECT task FROM questions WHERE id=?", (upd["id"],), True)[0]["task"]
+                    old_task = db.q("SELECT task FROM questions WHERE id=?", (upd["id"],), True)[0]["task"]
                     payload["task"] = old_task or payload["task"]
                 same, other, key = check_duplicate(index, payload)
                 if upd:  # câu đang sửa không tính là trùng với chính nó
                     same = [h for h in same if h[0] != upd["id"]]
                     other = [h for h in other if h[0] != upd["id"]]
                 label = where(t_idx, r_idx)
-                if payload["passage"] and not dry_run and not q(
+                if payload["passage"] and not dry_run and not db.q(
                         "SELECT 1 FROM passages WHERE chapter_id=? AND content=?",
                         (payload["chapter_id"], payload["passage"]), True):  # đúng từng chữ thì dùng chung, không cảnh báo
                     sim = similar_passage(payload["chapter_id"], payload["passage"])
@@ -1767,7 +1636,7 @@ def pick_base_exam(matrix, qtype=None, usage=None, taken=None, rng=None, counts=
         tsql, targs = task_sql(tasks)
         sql += tsql
         args += targs
-        pool = [row_to_api(p) for p in q(sql, args, fetch=True) if p["id"] not in taken]
+        pool = [row_to_api(p) for p in db.q(sql, args, fetch=True) if p["id"] not in taken]
         if len(pool) < n:
             shortage.append(f"{chapter_label(cell['chapter_id'])} / Bloom {cell['bloom']}: cần {n}, có {len(pool)}")
             continue
@@ -1786,7 +1655,7 @@ def load_items(ids, usage):
     """Lấy đúng các câu theo danh sách id (đã xem trước), giữ thứ tự id."""
     if not ids:
         return []
-    rows = {r["id"]: r for r in q(f"SELECT * FROM questions WHERE id IN ({','.join('?' * len(ids))})",
+    rows = {r["id"]: r for r in db.q(f"SELECT * FROM questions WHERE id IN ({','.join('?' * len(ids))})",
                                   [int(i) for i in ids], fetch=True)}
     out = []
     for i in ids:
@@ -1810,7 +1679,7 @@ def find_replacement(spec, exclude, usage):
     if spec.get("task") is not None:  # cùng dạng bài với câu đang đổi
         sql += " AND task=?"
         args.append(str(spec["task"]))
-    pool = [row_to_api(p) for p in q(sql, args, fetch=True) if p["id"] not in exclude]
+    pool = [row_to_api(p) for p in db.q(sql, args, fetch=True) if p["id"] not in exclude]
     if not pool:
         raise ValueError("Không còn câu thay thế cùng chương, mức Bloom, hình thức và dạng bài")
     random.shuffle(pool)
@@ -1829,7 +1698,7 @@ def pick_passages(entries, qtype, usage, taken, rng=None, tasks=None):
         if n <= 0:
             continue
         cands = []
-        for p in q("SELECT id FROM passages WHERE chapter_id=?", (int(e["chapter_id"]),), fetch=True):
+        for p in db.q("SELECT id FROM passages WHERE chapter_id=?", (int(e["chapter_id"]),), fetch=True):
             sql = "SELECT * FROM questions WHERE passage_id=? AND status='da_duyet'"
             args = [p["id"]]
             if qtype:
@@ -1838,7 +1707,7 @@ def pick_passages(entries, qtype, usage, taken, rng=None, tasks=None):
             tsql, targs = task_sql(tasks)
             sql += tsql
             args += targs
-            items = [row_to_api(r) for r in q(sql + " ORDER BY id", args, fetch=True) if r["id"] not in taken]
+            items = [row_to_api(r) for r in db.q(sql + " ORDER BY id", args, fetch=True) if r["id"] not in taken]
             if items:
                 cands.append(items)
         if len(cands) < n:
@@ -2203,8 +2072,8 @@ def emit_passage(doc, marker, text, mode="ruby"):
 def add_option(para, opt, media, mode="ruby"):
     """Ghi một phương án vào đoạn: chữ hoặc ảnh (khi phương án là [hình: tên])."""
     f = option_image(opt, media)
-    if f and os.path.isfile(os.path.join(MEDIA_DIR, f)):
-        para.add_run().add_picture(os.path.join(MEDIA_DIR, f), width=Cm(3.5))
+    if f and os.path.isfile(os.path.join(runtime.MEDIA_DIR, f)):
+        para.add_run().add_picture(os.path.join(runtime.MEDIA_DIR, f), width=Cm(3.5))
     else:
         add_rich(para, opt, mode=mode)
 
@@ -2264,10 +2133,10 @@ def emit_question(doc, marker, n, it, mode="ruby"):
 def emit_media(doc, marker, media):
     """Hình ảnh nhúng vào đề; âm thanh ghi tên file (file nằm trong thư mục Am_thanh)."""
     for m in media or []:
-        if m["kind"] == "image" and os.path.isfile(os.path.join(MEDIA_DIR, m["file"])):
+        if m["kind"] == "image" and os.path.isfile(os.path.join(runtime.MEDIA_DIR, m["file"])):
             pic = doc.add_paragraph()  # đoạn mới có đủ đối tượng cha để chèn hình, rồi chuyển lên trước dấu đánh dấu
             marker._p.addprevious(pic._p)
-            pic.add_run().add_picture(os.path.join(MEDIA_DIR, m["file"]), width=Cm(7))
+            pic.add_run().add_picture(os.path.join(runtime.MEDIA_DIR, m["file"]), width=Cm(7))
         elif m["kind"] == "audio":
             marker.insert_paragraph_before(f"    🔊 Nghe: {m['name']}")
 
@@ -2515,7 +2384,7 @@ def make_mc_template(path=None):
                  "với mỗi câu tô kín một ô ứng với phương án đúng. Không làm bài trên đề thi.").italic = True
     d.add_paragraph("{{CAU_HOI}}")
     d.add_paragraph("--------------- HẾT ---------------").alignment = 1
-    d.save(path or os.path.join(TPL_DIR, MC_TEMPLATE))
+    d.save(path or os.path.join(runtime.TPL_DIR, MC_TEMPLATE))
 
 
 def make_official_templates():
@@ -2534,7 +2403,7 @@ def make_official_templates():
          ("Thời gian làm bài: {{THOI_GIAN}} phút (Không kể thời gian phát đề)", False, False),
          ("(Sinh viên không sử dụng tài liệu tham khảo để làm bài)", False, False)])
     d.add_paragraph("{{CAU_HOI}}")
-    d.save(os.path.join(TPL_DIR, "de_thi_chuan.docx"))
+    d.save(os.path.join(runtime.TPL_DIR, "de_thi_chuan.docx"))
 
     d = Document()
     _plain_header(d,
@@ -2549,7 +2418,7 @@ def make_official_templates():
          ("Thời gian làm bài: {{THOI_GIAN}} phút (Không kể thời gian phát đề)", False, False)])
     d.add_paragraph("{{BANG_DAP_AN}}")
     d.add_paragraph("Ghi chú: - Giảng viên ghi mã đề và điền đáp án A, B, C, D vào ô tương ứng.")
-    d.save(os.path.join(TPL_DIR, "dap_an_chuan.docx"))
+    d.save(os.path.join(runtime.TPL_DIR, "dap_an_chuan.docx"))
 
 
 IMPORT_HEADERS = ["Mã chương", "Nội dung", "Đáp án", "Mức", "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài", "JLPT", "Phần thi"]
@@ -2665,9 +2534,9 @@ def update_question(qid, payload, status_raw=""):
     """Ghi lại một câu đã có từ file nhập/xuất. Giữ nguyên mã, hình ảnh, điểm và rubric.
     Trạng thái: để trống thì giữ trạng thái hiện có."""
     status = STATUS_IMPORT.get(str(status_raw).strip().lower()) or \
-        q("SELECT status FROM questions WHERE id=?", (qid,), True)[0]["status"]
+        db.q("SELECT status FROM questions WHERE id=?", (qid,), True)[0]["status"]
     pid = resolve_passage(payload["chapter_id"], payload.get("passage"))
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("""UPDATE questions SET chapter_id=?, bloom=?, qtype=?, content=?, options=?, answer=?, solution=?,
                         transcript=?, translation=?, passage=?, passage_id=?, clo=?, tags=?, word_limit=?, status=?, task=?,
@@ -2716,7 +2585,7 @@ def export_questions_csv(textbook_id, chapter_id=None):
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(EXPORT_HEADERS)
-    for r in q(sql, args, True):
+    for r in db.q(sql, args, True):
         w.writerow(export_row(r))
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
@@ -2728,13 +2597,13 @@ def make_sample_templates():
     d.add_paragraph("Thời gian làm bài: {{THOI_GIAN}} phút        Mã đề: {{MA_DE}}")
     d.add_paragraph("Số câu: {{SO_CAU}}")
     d.add_paragraph("{{CAU_HOI}}")
-    d.save(os.path.join(TPL_DIR, "mau_chuan.docx"))
+    d.save(os.path.join(runtime.TPL_DIR, "mau_chuan.docx"))
 
     d = Document()
     d.add_paragraph("ĐỀ {{MA_DE}} - {{MON}}")
     d.add_paragraph("Họ và tên: ..............................   Thời gian: {{THOI_GIAN}}")
     d.add_paragraph("{{CAU_HOI}}")
-    d.save(os.path.join(TPL_DIR, "mau_gon.docx"))
+    d.save(os.path.join(runtime.TPL_DIR, "mau_gon.docx"))
 
 
 # ---------------------------------------------------------------- stats & backup
@@ -2756,13 +2625,13 @@ def record_results(exam_code, rows):
         if not 0 <= pct <= 100:
             errors.append(f"Dòng {n}: tỷ lệ phải từ 0 đến 100")
             continue
-        hit = q("SELECT id FROM questions WHERE code=?", (code,), fetch=True)
+        hit = db.q("SELECT id FROM questions WHERE code=?", (code,), fetch=True)
         if not hit:
             errors.append(f"Dòng {n}: không có câu mã '{code}'")
             continue
         to_insert.append((hit[0]["id"], exam_code, pct, now))
         added += 1
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.executemany("INSERT INTO question_results(question_id, exam_code, correct_pct, recorded_at) VALUES(?,?,?,?)", to_insert)
         conn.commit()
     return {"added": added, "errors": errors}
@@ -2771,7 +2640,7 @@ def record_results(exam_code, rows):
 def difficulty():
     """Tỷ lệ đúng thực tế: trung bình theo mức Bloom và các câu dễ/khó bất thường.
     Mỗi câu lấy trung bình các lần thi đã nhập; mức 'bất thường' là ≤20% hoặc ≥95%."""
-    rows = q("""SELECT qs.id, qs.code, qs.bloom, qs.content, AVG(r.correct_pct) AS mean, COUNT(r.id) AS n
+    rows = db.q("""SELECT qs.id, qs.code, qs.bloom, qs.content, AVG(r.correct_pct) AS mean, COUNT(r.id) AS n
                 FROM question_results r JOIN questions qs ON qs.id = r.question_id
                 GROUP BY qs.id ORDER BY qs.code""", fetch=True)
     by_bloom = {b: [] for b in BLOOM}
@@ -2788,7 +2657,7 @@ def difficulty():
 
 
 def list_passages():
-    rows = q("""SELECT p.id, p.code, p.content, p.media, p.chapter_id, ({CL}) AS chapter,
+    rows = db.q("""SELECT p.id, p.code, p.content, p.media, p.chapter_id, ({CL}) AS chapter,
                 (SELECT COUNT(*) FROM questions qs WHERE qs.passage_id = p.id) AS count
                 FROM passages p JOIN chapters ch ON ch.id = p.chapter_id
                 JOIN textbooks t ON t.id = ch.textbook_id
@@ -2802,22 +2671,22 @@ def update_passage(pid, content):
     content = (content or "").strip()
     if not content:
         raise ValueError("Nội dung đoạn không được trống")
-    row = q("SELECT chapter_id FROM passages WHERE id=?", (pid,), True)
+    row = db.q("SELECT chapter_id FROM passages WHERE id=?", (pid,), True)
     if not row:
         raise ValueError("Đoạn văn không tồn tại")
-    if q("SELECT id FROM passages WHERE chapter_id=? AND content=? AND id<>?", (row[0]["chapter_id"], content, pid), True):
+    if db.q("SELECT id FROM passages WHERE chapter_id=? AND content=? AND id<>?", (row[0]["chapter_id"], content, pid), True):
         raise ValueError("Trong chương đã có đoạn có nội dung này")
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("UPDATE passages SET content=? WHERE id=?", (content, pid))
         conn.execute("UPDATE questions SET passage=? WHERE passage_id=?", (content, pid))
         conn.commit()
 
 
 def delete_passage(pid):
-    n = q("SELECT COUNT(*) AS n FROM questions WHERE passage_id=?", (pid,), True)[0]["n"]
+    n = db.q("SELECT COUNT(*) AS n FROM questions WHERE passage_id=?", (pid,), True)[0]["n"]
     if n:
         raise ValueError(f"Còn {n} câu thuộc đoạn này; hãy gỡ hoặc xóa các câu đó trước")
-    q("DELETE FROM passages WHERE id=?", (pid,))
+    db.q("DELETE FROM passages WHERE id=?", (pid,))
 
 
 def stats():
@@ -2826,7 +2695,7 @@ def stats():
     by_qt = {}   # chương -> dạng -> mức -> số câu (để ô ma trận của từng phần chỉ đếm đúng dạng)
     by_qtt = {}  # chương -> "hình thức|dạng bài" -> mức -> số câu (phần có lọc dạng bài)
     passages_by = {}  # chương -> "hình thức|dạng bài" -> số đoạn văn có câu đã duyệt thuộc nhóm đó
-    for r in q("""SELECT chapter_id, bloom, qtype, task, status, (passage_id IS NULL) AS np, COUNT(*) AS n FROM questions
+    for r in db.q("""SELECT chapter_id, bloom, qtype, task, status, (passage_id IS NULL) AS np, COUNT(*) AS n FROM questions
                   GROUP BY chapter_id, bloom, qtype, task, status, np""", fetch=True):
         c = counts.setdefault(r["chapter_id"], {b: 0 for b in BLOOM})
         c[r["bloom"]] += r["n"]
@@ -2834,20 +2703,20 @@ def stats():
         if r["status"] == "da_duyet" and r["np"]:
             by_qt.setdefault(r["chapter_id"], {}).setdefault(r["qtype"], {b: 0 for b in BLOOM})[r["bloom"]] += r["n"]
             by_qtt.setdefault(r["chapter_id"], {}).setdefault(f"{r['qtype']}|{r['task']}", {b: 0 for b in BLOOM})[r["bloom"]] += r["n"]
-    for r in q("""SELECT chapter_id, qtype, task, COUNT(DISTINCT passage_id) AS n FROM questions
+    for r in db.q("""SELECT chapter_id, qtype, task, COUNT(DISTINCT passage_id) AS n FROM questions
                   WHERE passage_id IS NOT NULL AND status='da_duyet' GROUP BY chapter_id, qtype, task""", fetch=True):
         passages_by.setdefault(r["chapter_id"], {})[f"{r['qtype']}|{r['task']}"] = r["n"]
     # số câu chưa từng ra đề: chương -> dạng -> mức -> số câu
     unused = {}
-    for r in q("""SELECT qs.chapter_id, qs.qtype, qs.bloom, COUNT(*) AS n FROM questions qs
+    for r in db.q("""SELECT qs.chapter_id, qs.qtype, qs.bloom, COUNT(*) AS n FROM questions qs
                   WHERE qs.status='da_duyet' AND qs.passage_id IS NULL
                     AND NOT EXISTS (SELECT 1 FROM exam_usage u WHERE u.question_id = qs.id)
                   GROUP BY qs.chapter_id, qs.qtype, qs.bloom""", fetch=True):
         unused.setdefault(r["chapter_id"], {}).setdefault(r["qtype"], {b: 0 for b in BLOOM})[r["bloom"]] = r["n"]
     by_type = {t: 0 for t in QTYPES}
-    for r in q("SELECT qtype, COUNT(*) AS n FROM questions GROUP BY qtype", fetch=True):
+    for r in db.q("SELECT qtype, COUNT(*) AS n FROM questions GROUP BY qtype", fetch=True):
         by_type[r["qtype"]] = r["n"]
-    rows = q(f"""SELECT ch.id, ch.code, ch.title, t.id AS textbook_id, t.name AS textbook,
+    rows = db.q(f"""SELECT ch.id, ch.code, ch.title, t.id AS textbook_id, t.name AS textbook,
                  COALESCE({PRIMARY_COURSE.format(col="co.id")}, 0) AS course_id,
                  (SELECT GROUP_CONCAT(name, ', ') FROM (SELECT co.name FROM course_textbooks ct
                     JOIN courses co ON co.id = ct.course_id WHERE ct.textbook_id = t.id ORDER BY co.id)) AS course,
@@ -2855,7 +2724,7 @@ def stats():
                  FROM chapters ch JOIN textbooks t ON t.id=ch.textbook_id
                  ORDER BY t.name, ch.code""", fetch=True)
     links = {}  # giáo trình -> mọi học phần đang dùng nó (để form xuất đề gom chương đúng học phần đã chọn)
-    for r in q("SELECT course_id, textbook_id FROM course_textbooks ORDER BY course_id", fetch=True):
+    for r in db.q("SELECT course_id, textbook_id FROM course_textbooks ORDER BY course_id", fetch=True):
         links.setdefault(r["textbook_id"], []).append(r["course_id"])
     chapters = []
     for r in rows:
@@ -2874,13 +2743,13 @@ def build_items(rows):
     """Các câu (đã có mã, lịch sử dùng, kết quả thi, mã học phần/giáo trình, điểm) theo định dạng sao lưu v3."""
     rows = [row_to_api(r) for r in rows]
     usage, results = {}, {}
-    for u in q("""SELECT qs.code AS code, u.exam_code, u.exam_name, u.used_at FROM exam_usage u
+    for u in db.q("""SELECT qs.code AS code, u.exam_code, u.exam_name, u.used_at FROM exam_usage u
                   JOIN questions qs ON qs.id = u.question_id""", fetch=True):
         usage.setdefault(u["code"], []).append({k: u[k] for k in ("exam_code", "exam_name", "used_at")})
-    for r in q("""SELECT qs.code AS code, r.exam_code, r.correct_pct AS pct, r.recorded_at FROM question_results r
+    for r in db.q("""SELECT qs.code AS code, r.exam_code, r.correct_pct AS pct, r.recorded_at FROM question_results r
                   JOIN questions qs ON qs.id = r.question_id""", fetch=True):
         results.setdefault(r["code"], []).append({k: r[k] for k in ("exam_code", "pct", "recorded_at")})
-    courses = {c["name"]: c for c in q("SELECT name, code, exam_meta FROM courses", fetch=True)}
+    courses = {c["name"]: c for c in db.q("SELECT name, code, exam_meta FROM courses", fetch=True)}
     items = []
     for r in rows:
         c = courses.get(r["course"], {})
@@ -2897,9 +2766,9 @@ def build_items(rows):
                       "points": r.get("points"), "clo": r.get("clo", ""), "tags": r.get("tags", []), "task": r.get("task", ""),
                       "media": r.get("media", []), "status": r.get("status", "da_duyet"),
                       "passage_media": r.get("passage_media", []),
-                      "media_files": {m["file"]: base64.b64encode(open(os.path.join(MEDIA_DIR, m["file"]), "rb").read()).decode()
+                      "media_files": {m["file"]: base64.b64encode(open(os.path.join(runtime.MEDIA_DIR, m["file"]), "rb").read()).decode()
                                       for m in r.get("media", []) + r.get("passage_media", [])
-                                      if os.path.isfile(os.path.join(MEDIA_DIR, m["file"]))},
+                                      if os.path.isfile(os.path.join(runtime.MEDIA_DIR, m["file"]))},
                       "used": usage.get(r["code"], []), "results": results.get(r["code"], [])})
     return items
 
@@ -2907,9 +2776,9 @@ def build_items(rows):
 def backup_payload():
     """Bản sao lưu đầy đủ (phiên bản 3): câu hỏi kèm mã, mã học phần/giáo trình, thông tin đề,
     lịch sử dùng, kết quả thi, cấu trúc đề đã lưu. Không gồm file .zip đã xuất và thùng rác."""
-    items = build_items(q(QUESTION_SQL + " ORDER BY qs.id", fetch=True))
+    items = build_items(db.q(QUESTION_SQL + " ORDER BY qs.id", fetch=True))
     configs = [{"name": c["name"], "config": json.loads(c["config"] or "{}"), "updated_at": c["updated_at"]}
-               for c in q("SELECT name, config, updated_at FROM exam_configs", fetch=True)]
+               for c in db.q("SELECT name, config, updated_at FROM exam_configs", fetch=True)]
     return {"app": "QBank", "version": 4, "questions": items, "configs": configs}
 
 
@@ -2956,7 +2825,7 @@ def similar_pairs(threshold=SIMILAR_THRESHOLD):
     thay vì so mọi cặp; mỗi cụm quá phổ biến (> 300 câu) bị bỏ qua để tránh bùng nổ tổ hợp."""
     from difflib import SequenceMatcher
     from collections import defaultdict
-    rows = q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
+    rows = db.q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
     keys = {r["id"]: dup_key(r["content"], json.loads(r["options"])) for r in rows}
     by_id = {r["id"]: r for r in rows}
     index = defaultdict(set)
@@ -3002,9 +2871,9 @@ def bulk_update(ids, chapter_id=None, bloom=None, task=None):
         raise ValueError("Mức Bloom không hợp lệ")
     if task is not None:
         task = "" if task == "_none" else resolve_task(task)
-    if chapter_id is not None and not q("SELECT id FROM chapters WHERE id=?", (int(chapter_id),), fetch=True):
+    if chapter_id is not None and not db.q("SELECT id FROM chapters WHERE id=?", (int(chapter_id),), fetch=True):
         raise ValueError("Chương đích không tồn tại")
-    rows = q(f"SELECT id, content, options, passage FROM questions WHERE id IN ({','.join('?' * len(ids))})", ids, fetch=True)
+    rows = db.q(f"SELECT id, content, options, passage FROM questions WHERE id IN ({','.join('?' * len(ids))})", ids, fetch=True)
     if len(rows) != len(set(ids)):
         raise ValueError("Có câu không còn trong ngân hàng, hãy tải lại trang")
     if chapter_id is not None:
@@ -3018,7 +2887,7 @@ def bulk_update(ids, chapter_id=None, bloom=None, task=None):
     if chapter_id is not None:  # đoạn văn thuộc chương: chuyển câu thì lấy đoạn của chương đích
         for r in rows:
             new_pids[r["id"]] = resolve_passage(int(chapter_id), r["passage"])
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         for i in ids:
             if chapter_id is not None:
                 conn.execute("UPDATE questions SET chapter_id=?, passage_id=? WHERE id=?",
@@ -3034,11 +2903,11 @@ def bulk_update(ids, chapter_id=None, bloom=None, task=None):
 def write_chapter_backup(chapter_id):
     """Sao lưu toàn bộ câu của một chương ra data/backup (JSON giống sao lưu thường, khôi phục được).
     Ghi xong đọc lại để kiểm tra; lỗi thì ném ngoại lệ để người gọi không xóa gì."""
-    ch = q("""SELECT ch.code, t.name AS textbook FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id
+    ch = db.q("""SELECT ch.code, t.name AS textbook FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id
               WHERE ch.id=?""", (int(chapter_id),), True)
     if not ch:
         raise ValueError("Chương không tồn tại")
-    items = build_items(q(QUESTION_SQL + " WHERE qs.chapter_id=? ORDER BY qs.id", (int(chapter_id),), fetch=True))
+    items = build_items(db.q(QUESTION_SQL + " WHERE qs.chapter_id=? ORDER BY qs.id", (int(chapter_id),), fetch=True))
     os.makedirs(BACKUP_DIR, exist_ok=True)
     safe = lambda v: re.sub(r"[^\w-]+", "_", str(v)).strip("_") or "x"
     name = f"xoa_noi_dung_{safe(ch[0]['textbook'])}_{safe(ch[0]['code'])}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{os.urandom(3).hex()}.json"
@@ -3056,10 +2925,10 @@ def clear_chapter_questions(chapter_id, confirm):
     Sao lưu trước; sao lưu lỗi thì không xóa gì. Cũng xóa lịch sử dùng, kết quả thi và đoạn văn của chương."""
     if not confirm:
         raise ValueError("Cần xác nhận trước khi xóa nội dung chương")
-    if not q("SELECT 1 FROM questions WHERE chapter_id=? LIMIT 1", (int(chapter_id),), True):
+    if not db.q("SELECT 1 FROM questions WHERE chapter_id=? LIMIT 1", (int(chapter_id),), True):
         return {"deleted": 0, "backup": None}  # chương rỗng: không cần sao lưu, không xóa gì
     path, n = write_chapter_backup(chapter_id)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE chapter_id=?", (int(chapter_id),))]
         ph = ",".join("?" * len(ids))
@@ -3078,13 +2947,13 @@ def trash_questions(ids):
     if not ids:
         raise ValueError("Chưa chọn câu nào")
     ph = ",".join("?" * len(ids))
-    rows = q(QUESTION_SQL + f" WHERE qs.id IN ({ph}) ORDER BY qs.id", ids, fetch=True)
+    rows = db.q(QUESTION_SQL + f" WHERE qs.id IN ({ph}) ORDER BY qs.id", ids, fetch=True)
     if len(rows) != len(ids):
         raise ValueError("Có câu không còn trong ngân hàng, hãy tải lại trang")
     items = build_items(rows)
     now = datetime.now().isoformat(timespec="seconds")
     trash_ids = []
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         for it in items:
             cur = conn.execute("INSERT INTO trash(deleted_at, code, item) VALUES(?,?,?)",
@@ -3099,7 +2968,7 @@ def trash_questions(ids):
 
 def list_trash():
     out = []
-    for r in q("SELECT id, deleted_at, code, item FROM trash ORDER BY id DESC", fetch=True):
+    for r in db.q("SELECT id, deleted_at, code, item FROM trash ORDER BY id DESC", fetch=True):
         it = json.loads(r["item"])
         out.append({"id": r["id"], "deleted_at": r["deleted_at"], "code": r["code"],
                     "chapter": f"{it.get('course', '')} / {it.get('textbook', '')} / {it.get('chapter_code', '')}",
@@ -3112,7 +2981,7 @@ def restore_from_trash(ids):
     index = dup_index()
     restored, errors = 0, []
     for tid in ids:
-        rows = q("SELECT id, item FROM trash WHERE id=?", (int(tid),), fetch=True)
+        rows = db.q("SELECT id, item FROM trash WHERE id=?", (int(tid),), fetch=True)
         if not rows:
             continue
         item = json.loads(rows[0]["item"])
@@ -3121,7 +2990,7 @@ def restore_from_trash(ids):
         except Exception as e:
             errors.append(f"{item.get('code', '')}: {e}")
             continue
-        q("DELETE FROM trash WHERE id=?", (int(tid),))
+        db.q("DELETE FROM trash WHERE id=?", (int(tid),))
         restored += 1
     return {"restored": restored, "errors": errors}
 
@@ -3138,9 +3007,9 @@ def restore_item(item, index, allow_dup=False):
                                 str(item.get("chapter_code", "Chung")).strip() or "Chung",
                                 str(item.get("chapter_title", "")))
     for fname, b64 in (item.get("media_files") or {}).items():  # khôi phục file đính kèm từ bản sao lưu
-        if MEDIA_NAME.fullmatch(str(fname)) and not os.path.exists(os.path.join(MEDIA_DIR, fname)):
-            os.makedirs(MEDIA_DIR, exist_ok=True)
-            with open(os.path.join(MEDIA_DIR, fname), "wb") as f:
+        if MEDIA_NAME.fullmatch(str(fname)) and not os.path.exists(os.path.join(runtime.MEDIA_DIR, fname)):
+            os.makedirs(runtime.MEDIA_DIR, exist_ok=True)
+            with open(os.path.join(runtime.MEDIA_DIR, fname), "wb") as f:
                 f.write(base64.b64decode(b64))
     if str(item.get("task") or "").lower() not in task_map():  # dạng bài riêng chưa có ở máy này: để app tự nhận dạng
         item["task"] = ""
@@ -3150,7 +3019,7 @@ def restore_item(item, index, allow_dup=False):
         raise ValueError(f"trùng câu {code_of(same[0][0])} trong cùng chương (bỏ qua)")
     new_id = insert_q(payload, keep_code=str(item.get("code") or "").strip() or None)
     index.setdefault(key, []).append((new_id, chapter_id, payload["content"]))
-    pid = q("SELECT passage_id FROM questions WHERE id=?", (new_id,), True)[0]["passage_id"]
+    pid = db.q("SELECT passage_id FROM questions WHERE id=?", (new_id,), True)[0]["passage_id"]
     if pid and item.get("passage_media") and not passage_media(pid):  # file của đoạn: chỉ điền khi đoạn chưa có
         try:
             set_passage_media(pid, item["passage_media"])
@@ -3160,15 +3029,15 @@ def restore_item(item, index, allow_dup=False):
     saved_courses = item.get("courses") or [{"name": course_list[0], "code": item.get("course_code", ""),
                                              "exam_meta": item.get("course_exam_meta") or {}}]
     for c in saved_courses:  # mã và thông tin đề của từng học phần (chỉ điền khi còn trống)
-        q("UPDATE courses SET code=? WHERE code='' AND name=?", (str(c.get("code", "")), str(c.get("name", ""))))
-        q("UPDATE courses SET exam_meta=? WHERE exam_meta='{}' AND name=?",
+        db.q("UPDATE courses SET code=? WHERE code='' AND name=?", (str(c.get("code", "")), str(c.get("name", ""))))
+        db.q("UPDATE courses SET exam_meta=? WHERE exam_meta='{}' AND name=?",
           (json.dumps(c.get("exam_meta") or {}, ensure_ascii=False), str(c.get("name", ""))))
-    q("UPDATE textbooks SET code=? WHERE code='' AND id=(SELECT textbook_id FROM chapters WHERE id=?)",
+    db.q("UPDATE textbooks SET code=? WHERE code='' AND id=(SELECT textbook_id FROM chapters WHERE id=?)",
       (str(item.get("textbook_code", "")), chapter_id))
     # lịch sử dùng và kết quả thi của câu
     record_usage([(new_id, str(u.get("exam_code", "")), str(u.get("exam_name", "")), str(u.get("used_at", "")))
                   for u in item.get("used") or []])
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.executemany("INSERT INTO question_results(question_id, exam_code, correct_pct, recorded_at) VALUES(?,?,?,?)",
                          [(new_id, str(r.get("exam_code", "")), float(r.get("pct", 0)), str(r.get("recorded_at", "")))
                           for r in item.get("results") or []])
@@ -3188,7 +3057,7 @@ def similar_passage(chapter_id, text, threshold=SIMILAR_THRESHOLD):
     """Đoạn văn khác trong chương có nội dung gần giống nhất (>= threshold). Trả về (mã đoạn, tỷ lệ) hoặc None."""
     ka = dup_key(text, [])
     best = None
-    for r in q("SELECT code, content FROM passages WHERE chapter_id=?", (int(chapter_id),), True):
+    for r in db.q("SELECT code, content FROM passages WHERE chapter_id=?", (int(chapter_id),), True):
         kb = dup_key(r["content"], [])
         if not ka or not kb:
             continue
@@ -3206,7 +3075,7 @@ def check_passage(chapter_id, text, confirmed=False):
     text = (text or "").strip()
     if not text or confirmed:
         return
-    if q("SELECT 1 FROM passages WHERE chapter_id=? AND content=?", (int(chapter_id), text), True):
+    if db.q("SELECT 1 FROM passages WHERE chapter_id=? AND content=?", (int(chapter_id), text), True):
         return  # trùng đúng từng chữ: dùng chung đoạn đó, không cần hỏi
     sim = similar_passage(chapter_id, text)
     if sim:
@@ -3258,11 +3127,11 @@ def _extract_unannotated_kanji(text):
 
 def _cumulative_scope(chapter_id):
     """Gom Kanji và từ vựng lũy tiến từ đầu giáo trình đến chương hiện tại (theo thứ tự code)."""
-    row = q("SELECT textbook_id, code FROM chapters WHERE id=?", (int(chapter_id),), fetch=True)
+    row = db.q("SELECT textbook_id, code FROM chapters WHERE id=?", (int(chapter_id),), fetch=True)
     if not row:
         return {"kanji_list": [], "vocab_whitelist": []}
     tb_id, cur_code = row[0]["textbook_id"], row[0]["code"]
-    prevs = q("SELECT code, scope FROM chapters WHERE textbook_id=? AND code<=? ORDER BY code",
+    prevs = db.q("SELECT code, scope FROM chapters WHERE textbook_id=? AND code<=? ORDER BY code",
               (tb_id, cur_code), fetch=True)
     kanjis, vocabs, seen_k, seen_v = [], [], set(), set()
     for r in prevs:
@@ -3279,7 +3148,7 @@ def _cumulative_scope(chapter_id):
 
 def get_chapter_context(chapter_id, sample_limit=5):
     """Trả về thông tin chương, phạm vi kiến thức (scope), phạm vi lũy tiến và tối đa sample_limit câu đã duyệt mẫu."""
-    rows = q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
+    rows = db.q("""SELECT ch.id, ch.textbook_id, ch.code, ch.title, ch.scope,
                 t.name AS textbook_name, t.code AS textbook_code
                 FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id
                 WHERE ch.id=?""", (int(chapter_id),), fetch=True)
@@ -3291,7 +3160,7 @@ def get_chapter_context(chapter_id, sample_limit=5):
     limit = min(max(int(sample_limit or 5), 0), 20)
     samples = []
     if limit > 0:
-        qrows = q(QUESTION_SQL + " WHERE qs.chapter_id=? AND qs.status='da_duyet' ORDER BY qs.id DESC LIMIT ?",
+        qrows = db.q(QUESTION_SQL + " WHERE qs.chapter_id=? AND qs.status='da_duyet' ORDER BY qs.id DESC LIMIT ?",
                   (int(chapter_id), limit), fetch=True)
         for r in qrows:
             samples.append({
@@ -3384,7 +3253,7 @@ def check_candidates(items, threshold=SIMILAR_THRESHOLD, limit=3):
     Dùng chỉ mục 3-ký-tự như similar_pairs nên một lô vài chục câu chỉ mất một lần quét ngân hàng."""
     from difflib import SequenceMatcher
     from collections import defaultdict
-    rows = q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
+    rows = db.q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
     keys = {r["id"]: dup_key(r["content"], json.loads(r["options"])) for r in rows}
     by_key = defaultdict(list)
     grams = defaultdict(set)
@@ -3434,7 +3303,7 @@ def check_candidates(items, threshold=SIMILAR_THRESHOLD, limit=3):
         status = "trùng" if same_ch else ("trùng chương khác" if exact else ("gần giống" if similar or in_batch else "mới"))
         ch_scope, cum_scope = None, None
         if c["chapter_id"]:
-            srow = q("SELECT scope FROM chapters WHERE id=?", (c["chapter_id"],), fetch=True)
+            srow = db.q("SELECT scope FROM chapters WHERE id=?", (c["chapter_id"],), fetch=True)
             if srow:
                 ch_scope = _parse_scope(srow[0].get("scope"))
                 cum_scope = _cumulative_scope(c["chapter_id"])
@@ -3472,7 +3341,7 @@ def qr_gen_session_code():
     """Sinh mã phòng thi 6 ký tự dễ đọc, không trùng trong DB."""
     for _ in range(30):
         code = "".join(secrets.choice(_QR_CODE_CHARS) for _ in range(6))
-        if not q("SELECT id FROM exam_sessions WHERE code=?", (code,), fetch=True):
+        if not db.q("SELECT id FROM exam_sessions WHERE code=?", (code,), fetch=True):
             return code
     return secrets.token_hex(4).upper()
 
@@ -3592,7 +3461,7 @@ def qr_finalize_attempt(attempt_row, status_override=None, strict_cheat=True):
         final_status = status_override if status_override and status_override != "locked_cheat" else "submitted"
     final_score = round(raw_score * (100 - pen) / 100.0, 2)
     now = datetime.now().isoformat(timespec="seconds")
-    q("""UPDATE student_attempts
+    db.q("""UPDATE student_attempts
          SET status=?, submitted_at=CASE WHEN submitted_at='' THEN ? ELSE submitted_at END,
              raw_score=?, penalty_pct=?, final_score=?, max_score=?
          WHERE id=?""",
@@ -3640,9 +3509,9 @@ def _qr_sections_from_quick(quick):
             tb_id = int(part.get("textbook_id") or 0)
             co_id = int(part.get("course_id") or 0)
             if tb_id:
-                ch_ids = [r["id"] for r in q("SELECT id FROM chapters WHERE textbook_id=? ORDER BY id", (tb_id,), True)]
+                ch_ids = [r["id"] for r in db.q("SELECT id FROM chapters WHERE textbook_id=? ORDER BY id", (tb_id,), True)]
             elif co_id:
-                ch_ids = [r["id"] for r in q(
+                ch_ids = [r["id"] for r in db.q(
                     "SELECT ch.id FROM chapters ch JOIN course_textbooks ct ON ct.textbook_id=ch.textbook_id WHERE ct.course_id=? ORDER BY ch.id",
                     (co_id,), True)]
         if not ch_ids:
@@ -3657,7 +3526,7 @@ def _qr_sections_from_quick(quick):
         sql += tsql
         args += targs
         sql += " GROUP BY chapter_id, bloom"
-        avail = q(sql, args, True)
+        avail = db.q(sql, args, True)
         tkey = tuple(sorted(tasks))
         pool_cells = []
         for r in avail:
@@ -3700,7 +3569,7 @@ def qr_create_session(body):
     if not sections and body.get("quick"):
         sections = _qr_sections_from_quick(body["quick"])
     elif not sections and body.get("config_id"):
-        cfg = q("SELECT name, config FROM exam_configs WHERE id=?", (int(body["config_id"]),), fetch=True)
+        cfg = db.q("SELECT name, config FROM exam_configs WHERE id=?", (int(body["config_id"]),), fetch=True)
         if not cfg:
             raise ValueError("Không tìm thấy cấu hình đề đã lưu")
         cfg_name = cfg[0]["name"]
@@ -3723,7 +3592,7 @@ def qr_create_session(body):
     init_status = "waiting" if body.get("use_lobby") else "open"
     code = qr_gen_session_code()
     now = datetime.now().isoformat(timespec="seconds")
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         cur = conn.execute(
             """INSERT INTO exam_sessions(code, title, sections_json, duration_min, allow_unlisted,
                shuffle, tunnel_url, status, show_result, strict_cheat, blur_grace_sec, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -3742,13 +3611,13 @@ def qr_create_session(body):
 
 
 def qr_list_sessions():
-    rows = q("SELECT * FROM exam_sessions ORDER BY id DESC", fetch=True)
+    rows = db.q("SELECT * FROM exam_sessions ORDER BY id DESC", fetch=True)
     lan_ip = get_lan_ip()
     out = []
     for r in rows:
         sid = r["id"]
-        rcnt = q("SELECT COUNT(*) AS n FROM session_roster WHERE session_id=?", (sid,), True)[0]["n"]
-        att = q("SELECT status, COUNT(*) AS n FROM student_attempts WHERE session_id=? GROUP BY status", (sid,), True)
+        rcnt = db.q("SELECT COUNT(*) AS n FROM session_roster WHERE session_id=?", (sid,), True)[0]["n"]
+        att = db.q("SELECT status, COUNT(*) AS n FROM student_attempts WHERE session_id=? GROUP BY status", (sid,), True)
         counts = {a["status"]: a["n"] for a in att}
         base_url = r["tunnel_url"] or f"http://{lan_ip}:{PORT}"
         out.append({
@@ -3767,15 +3636,15 @@ def qr_list_sessions():
 
 
 def qr_get_session_detail(session_id):
-    rows = q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), fetch=True)
+    rows = db.q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), fetch=True)
     if not rows:
         raise ValueError("Không tìm thấy phòng thi")
     s = rows[0]
     lan_ip = get_lan_ip()
     base_url = s["tunnel_url"] or f"http://{lan_ip}:{PORT}"
     roster = {r["student_code"]: r["student_name"]
-              for r in q("SELECT student_code, student_name FROM session_roster WHERE session_id=?", (s["id"],), True)}
-    attempts = q("SELECT * FROM student_attempts WHERE session_id=? ORDER BY id", (s["id"],), True)
+              for r in db.q("SELECT student_code, student_name FROM session_roster WHERE session_id=?", (s["id"],), True)}
+    attempts = db.q("SELECT * FROM student_attempts WHERE session_id=? ORDER BY id", (s["id"],), True)
     att_map = {a["student_code"]: a for a in attempts}
     all_codes = list(roster.keys()) + [a["student_code"] for a in attempts if a["student_code"] not in roster]
     students = []
@@ -3788,7 +3657,7 @@ def qr_get_session_detail(session_id):
             try:
                 if datetime.fromisoformat(a["expires_at"]) <= now_dt:
                     qr_finalize_attempt(a, strict_cheat=bool(s.get("strict_cheat", 1)))
-                    a = q("SELECT * FROM student_attempts WHERE id=?", (a["id"],), True)[0]
+                    a = db.q("SELECT * FROM student_attempts WHERE id=?", (a["id"],), True)[0]
             except ValueError:
                 pass
         if a and a["status"] in ("submitted", "locked_cheat"):
@@ -3812,7 +3681,7 @@ def qr_get_session_detail(session_id):
                 pass
         logs = []
         if a:
-            logs = q("SELECT event_type, detail, created_at FROM violation_logs WHERE attempt_id=? ORDER BY id DESC LIMIT 10",
+            logs = db.q("SELECT event_type, detail, created_at FROM violation_logs WHERE attempt_id=? ORDER BY id DESC LIMIT 10",
                      (a["id"],), True)
         students.append({
             "attempt_id": a["id"] if a else 0,
@@ -3861,13 +3730,13 @@ def qr_get_session_detail(session_id):
 
 
 def qr_import_roster(session_id, body):
-    s = q("SELECT id FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    s = db.q("SELECT id FROM exam_sessions WHERE id=?", (int(session_id),), True)
     if not s:
         raise ValueError("Không tìm thấy phòng thi")
     rows = _parse_roster_input(body)
     if not rows:
         raise ValueError("Danh sách sinh viên trống hoặc sai định dạng (mỗi dòng: MSSV, Họ tên)")
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.executemany(
             """INSERT INTO session_roster(session_id, student_code, student_name) VALUES(?,?,?)
                ON CONFLICT(session_id, student_code) DO UPDATE SET student_name=
@@ -3879,16 +3748,16 @@ def qr_import_roster(session_id, body):
 
 
 def qr_update_session(session_id, body):
-    s = q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    s = db.q("SELECT * FROM exam_sessions WHERE id=?", (int(session_id),), True)
     if not s:
         raise ValueError("Không tìm thấy phòng thi")
     if "tunnel_url" in body:
         turl = str(body.get("tunnel_url") or "").strip().rstrip("/")
-        q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (turl, int(session_id)))
+        db.q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (turl, int(session_id)))
     if "status" in body:
         st = body["status"] if body["status"] in ("waiting", "open", "closed") else "open"
         now = datetime.now().isoformat(timespec="seconds") if st == "closed" else ""
-        q("UPDATE exam_sessions SET status=?, closed_at=? WHERE id=?", (st, now, int(session_id)))
+        db.q("UPDATE exam_sessions SET status=?, closed_at=? WHERE id=?", (st, now, int(session_id)))
     return {"ok": True}
 
 
@@ -3899,7 +3768,7 @@ def qr_attempt_action(session_id, body):
     if not st_code:
         raise ValueError("Thiếu MSSV")
     with _QR_LOCK:
-        rows = q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?", (sid, st_code), True)
+        rows = db.q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?", (sid, st_code), True)
         if not rows:
             raise ValueError("Sinh viên chưa check-in vào phòng thi")
         att = rows[0]
@@ -3912,13 +3781,13 @@ def qr_attempt_action(session_id, body):
                         exp_str = (datetime.now() + timedelta(minutes=5)).isoformat(timespec="seconds")
                 except ValueError:
                     pass
-            q("""UPDATE student_attempts
+            db.q("""UPDATE student_attempts
                  SET violation_count=0, penalty_pct=0, status=?, expires_at=?,
                      submitted_at=CASE WHEN ?='doing' THEN '' ELSE submitted_at END
                  WHERE id=?""",
               (new_status, exp_str, new_status, att["id"]))
             if new_status == "doing":
-                q("UPDATE student_attempts SET raw_score=0, final_score=0 WHERE id=?", (att["id"],))
+                db.q("UPDATE student_attempts SET raw_score=0, final_score=0 WHERE id=?", (att["id"],))
             return {"ok": True}
         if action == "add_time":
             if att["status"] != "doing":
@@ -3926,7 +3795,7 @@ def qr_attempt_action(session_id, body):
             mins = max(1, min(60, int(body.get("minutes") or 5)))
             base_dt = max(datetime.now(), datetime.fromisoformat(att["expires_at"]))
             new_exp = (base_dt + timedelta(minutes=mins)).isoformat(timespec="seconds")
-            q("UPDATE student_attempts SET expires_at=? WHERE id=?", (new_exp, att["id"]))
+            db.q("UPDATE student_attempts SET expires_at=? WHERE id=?", (new_exp, att["id"]))
             return {"ok": True, "expires_at": new_exp}
         raise ValueError("Thao tác không hợp lệ")
 
@@ -3934,13 +3803,13 @@ def qr_attempt_action(session_id, body):
 def qr_force_submit_all(session_id):
     sid = int(session_id)
     with _QR_LOCK:
-        srows = q("SELECT strict_cheat FROM exam_sessions WHERE id=?", (sid,), True)
+        srows = db.q("SELECT strict_cheat FROM exam_sessions WHERE id=?", (sid,), True)
         strict = bool(srows[0].get("strict_cheat", 1)) if srows else True
-        atts = q("SELECT * FROM student_attempts WHERE session_id=? AND status='doing'", (sid,), True)
+        atts = db.q("SELECT * FROM student_attempts WHERE session_id=? AND status='doing'", (sid,), True)
         for a in atts:
             qr_finalize_attempt(a, strict_cheat=strict)
         now = datetime.now().isoformat(timespec="seconds")
-        q("UPDATE exam_sessions SET status='closed', closed_at=? WHERE id=?", (now, sid))
+        db.q("UPDATE exam_sessions SET status='closed', closed_at=? WHERE id=?", (now, sid))
     return {"ok": True, "submitted_count": len(atts)}
 
 
@@ -3977,10 +3846,10 @@ def qr_export_session(session_id, fmt="csv"):
 
 
 def qr_record_session_stats(session_id):
-    s = q("SELECT code FROM exam_sessions WHERE id=?", (int(session_id),), True)
+    s = db.q("SELECT code FROM exam_sessions WHERE id=?", (int(session_id),), True)
     if not s:
         raise ValueError("Không tìm thấy phòng thi")
-    atts = q("SELECT questions_json, answers_json FROM student_attempts WHERE session_id=? AND status IN ('submitted','locked_cheat')",
+    atts = db.q("SELECT questions_json, answers_json FROM student_attempts WHERE session_id=? AND status IN ('submitted','locked_cheat')",
              (int(session_id),), True)
     if not atts:
         raise ValueError("Chưa có bài nộp nào để thống kê")
@@ -4004,7 +3873,7 @@ def qr_record_session_stats(session_id):
 
         ap_db = os.path.join(DATA_DIR, "data", "assessment_platform.db")
         res["assessment_calibration"] = AssessmentAnalytics(ap_db).ingest_qr_session(
-            int(session_id), qbank_db_path=DB_PATH
+            int(session_id), qbank_db_path=runtime.DB_PATH
         )
     except Exception as exc:
         res["assessment_calibration_error"] = str(exc)
@@ -4013,7 +3882,7 @@ def qr_record_session_stats(session_id):
 
 def qr_delete_session(session_id):
     sid = int(session_id)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("DELETE FROM violation_logs WHERE attempt_id IN (SELECT id FROM student_attempts WHERE session_id=?)", (sid,))
         conn.execute("DELETE FROM student_attempts WHERE session_id=?", (sid,))
         conn.execute("DELETE FROM session_roster WHERE session_id=?", (sid,))
@@ -4023,7 +3892,7 @@ def qr_delete_session(session_id):
 
 
 def qr_student_session_info(code):
-    rows = q("SELECT code, title, duration_min, allow_unlisted, status, strict_cheat, blur_grace_sec FROM exam_sessions WHERE code=?",
+    rows = db.q("SELECT code, title, duration_min, allow_unlisted, status, strict_cheat, blur_grace_sec FROM exam_sessions WHERE code=?",
              (str(code).strip().upper(),), True)
     if not rows:
         raise ValueError("Mã phòng thi không tồn tại")
@@ -4031,10 +3900,10 @@ def qr_student_session_info(code):
 
 
 def _qr_get_attempt(session_code, token):
-    s = q("SELECT * FROM exam_sessions WHERE code=?", (str(session_code).strip().upper(),), True)
+    s = db.q("SELECT * FROM exam_sessions WHERE code=?", (str(session_code).strip().upper(),), True)
     if not s:
         raise ValueError("Mã phòng thi không tồn tại")
-    rows = q("SELECT * FROM student_attempts WHERE session_id=? AND attempt_token=?",
+    rows = db.q("SELECT * FROM student_attempts WHERE session_id=? AND attempt_token=?",
              (s[0]["id"], str(token or "")), True)
     if not rows:
         raise PermissionError("Phiên làm bài đã hết hạn hoặc đã đăng nhập ở thiết bị khác")
@@ -4086,16 +3955,16 @@ def qr_student_checkin(body):
     if not scode or not st_code:
         raise ValueError("Vui lòng nhập đầy đủ mã phòng và Họ tên")
     with _QR_LOCK:
-        srows = q("SELECT * FROM exam_sessions WHERE code=?", (scode,), True)
+        srows = db.q("SELECT * FROM exam_sessions WHERE code=?", (scode,), True)
         if not srows:
             raise ValueError("Mã phòng thi không tồn tại")
         sess = srows[0]
         if sess["status"] == "closed":
             raise ValueError("Phòng thi đã đóng")
-        existing = q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?",
+        existing = db.q("SELECT * FROM student_attempts WHERE session_id=? AND student_code=?",
                      (sess["id"], st_code), True)
         if sess["status"] == "waiting":
-            roster = q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
+            roster = db.q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
                        (sess["id"], st_code), True)
             if roster:
                 st_name = roster[0]["student_name"] or st_name
@@ -4105,7 +3974,7 @@ def qr_student_checkin(body):
                 raise ValueError("Vui lòng nhập Họ và tên để vào phòng chờ")
             if not existing:
                 token = secrets.token_urlsafe(24)
-                q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
+                db.q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
                      questions_json, answers_json, violation_count, started_at, expires_at, status)
                      VALUES(?,?,?,?,'[]','{}',0,'','','waiting')""",
                   (sess["id"], st_code, st_name, token))
@@ -4120,7 +3989,7 @@ def qr_student_checkin(body):
                 questions = qr_build_student_exam(sess["sections_json"], shuffle=bool(sess["shuffle"]))
                 token = secrets.token_urlsafe(24)
                 exp = now + timedelta(minutes=int(sess["duration_min"]))
-                q("""UPDATE student_attempts
+                db.q("""UPDATE student_attempts
                      SET attempt_token=?, questions_json=?, started_at=?, expires_at=?, status='doing'
                      WHERE id=?""",
                   (token, json.dumps(questions, ensure_ascii=False),
@@ -4147,13 +4016,13 @@ def qr_student_checkin(body):
             exp = datetime.fromisoformat(att["expires_at"])
             if exp <= now:
                 qr_finalize_attempt(att)
-                att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+                att = db.q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
                 res = {"submitted": True, "student_code": st_code, "student_name": att["student_name"],
                        "title": sess["title"]}
                 res.update(_qr_result_payload(att, sess.get("show_result", "none")))
                 return res
             new_token = secrets.token_urlsafe(24)
-            q("UPDATE student_attempts SET attempt_token=? WHERE id=?", (new_token, att["id"]))
+            db.q("UPDATE student_attempts SET attempt_token=? WHERE id=?", (new_token, att["id"]))
             questions = json.loads(att["questions_json"])
             return {
                 "submitted": False,
@@ -4168,7 +4037,7 @@ def qr_student_checkin(body):
                 "remaining_sec": max(1, int((exp - now).total_seconds())),
                 "blur_grace_sec": int(sess.get("blur_grace_sec") if sess.get("blur_grace_sec") is not None else 3),
             }
-        roster = q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
+        roster = db.q("SELECT student_name FROM session_roster WHERE session_id=? AND student_code=?",
                    (sess["id"], st_code), True)
         if roster:
             st_name = roster[0]["student_name"] or st_name
@@ -4179,7 +4048,7 @@ def qr_student_checkin(body):
         questions = qr_build_student_exam(sess["sections_json"], shuffle=bool(sess["shuffle"]))
         token = secrets.token_urlsafe(24)
         exp = now + timedelta(minutes=int(sess["duration_min"]))
-        q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
+        db.q("""INSERT INTO student_attempts(session_id, student_code, student_name, attempt_token,
              questions_json, answers_json, violation_count, started_at, expires_at, status)
              VALUES(?,?,?,?,?,'{}',0,?,?,'doing')""",
           (sess["id"], st_code, st_name, token, json.dumps(questions, ensure_ascii=False),
@@ -4224,7 +4093,7 @@ def qr_student_answer(body):
             val = str(body.get("value") or "")
             if qi:
                 ans[qi] = val
-        q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
+        db.q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
         rem = max(0, int((exp - now).total_seconds()))
         return {"ok": True, "submitted": False, "remaining_sec": rem}
 
@@ -4238,14 +4107,14 @@ def qr_student_violation(body):
         detail = str(body.get("detail") or "")[:200]
         now = datetime.now().isoformat(timespec="seconds")
         new_v = int(att["violation_count"] or 0) + 1
-        q("INSERT INTO violation_logs(attempt_id, event_type, detail, created_at) VALUES(?,?,?,?)",
+        db.q("INSERT INTO violation_logs(attempt_id, event_type, detail, created_at) VALUES(?,?,?,?)",
           (att["id"], ev, detail, now))
-        q("UPDATE student_attempts SET violation_count=? WHERE id=?", (new_v, att["id"]))
+        db.q("UPDATE student_attempts SET violation_count=? WHERE id=?", (new_v, att["id"]))
         strict = bool(sess.get("strict_cheat", 1))
         pen = qr_penalty_pct(new_v) if strict else 0
         locked = strict and new_v >= 4
         if locked:
-            att_updated = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+            att_updated = db.q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
             qr_finalize_attempt(att_updated, status_override="locked_cheat", strict_cheat=True)
         return {"violation_count": new_v, "penalty_pct": pen, "locked": locked, "strict_cheat": strict}
 
@@ -4260,16 +4129,16 @@ def qr_student_submit(body):
                 for k, v in batch.items():
                     if str(k).strip():
                         ans[str(k)] = str(v or "")
-                q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
-                att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+                db.q("UPDATE student_attempts SET answers_json=? WHERE id=?", (json.dumps(ans, ensure_ascii=False), att["id"]))
+                att = db.q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
             tele = body.get("telemetry")
             if isinstance(tele, dict):
                 try:
-                    q("UPDATE student_attempts SET telemetry_json=? WHERE id=?", (json.dumps(tele, ensure_ascii=False), att["id"]))
+                    db.q("UPDATE student_attempts SET telemetry_json=? WHERE id=?", (json.dumps(tele, ensure_ascii=False), att["id"]))
                 except sqlite3.OperationalError:
                     pass
             qr_finalize_attempt(att, strict_cheat=bool(sess.get("strict_cheat", 1)))
-            att = q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
+            att = db.q("SELECT * FROM student_attempts WHERE id=?", (att["id"],), True)[0]
         res = {"ok": True, "submitted": True}
         res.update(_qr_result_payload(att, sess.get("show_result", "none")))
         return res
@@ -4333,7 +4202,7 @@ def qr_tunnel_start(session_id=None):
         st = qr_tunnel_status()
         if st["running"] and st["url"]:
             if session_id:
-                q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (st["url"], int(session_id)))
+                db.q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (st["url"], int(session_id)))
             return st
         exe = ensure_cloudflared()
         _TUNNEL_STATE["url"] = ""
@@ -4369,7 +4238,7 @@ def qr_tunnel_start(session_id=None):
             qr_tunnel_stop()
             raise ValueError("Hết thời gian chờ link Tunnel (kiểm tra kết nối Internet)")
         if session_id:
-            q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (_TUNNEL_STATE["url"], int(session_id)))
+            db.q("UPDATE exam_sessions SET tunnel_url=? WHERE id=?", (_TUNNEL_STATE["url"], int(session_id)))
         return qr_tunnel_status()
 
 
@@ -4387,7 +4256,7 @@ def qr_tunnel_stop(session_id=None):
     _TUNNEL_STATE["proc"] = None
     _TUNNEL_STATE["url"] = ""
     if session_id:
-        q("UPDATE exam_sessions SET tunnel_url='' WHERE id=?", (int(session_id),))
+        db.q("UPDATE exam_sessions SET tunnel_url='' WHERE id=?", (int(session_id),))
     return {"running": False, "url": "", "installed": bool(find_cloudflared()), "error": ""}
 
 
@@ -4418,7 +4287,7 @@ def mechanical_audit(body):
         args += statuses
 
     sql += " ORDER BY t.name, ch.code, qs.bloom, qs.id"
-    rows = q(sql, args, fetch=True)
+    rows = db.q(sql, args, fetch=True)
 
     require_ruby_sync = bool(body.get("require_ruby_sync", False))
     check_links = bool(body.get("check_links", True))
@@ -4557,12 +4426,12 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         mm = re.fullmatch(r"/media/([^/]+)", p)
         if mm:  # file đính kèm: chỉ phục vụ tên đúng định dạng trong thư mục media
-            if not MEDIA_NAME.fullmatch(mm.group(1)) or not os.path.isfile(os.path.join(MEDIA_DIR, mm.group(1))):
+            if not MEDIA_NAME.fullmatch(mm.group(1)) or not os.path.isfile(os.path.join(runtime.MEDIA_DIR, mm.group(1))):
                 return self._json(404, {"error": "không tìm thấy file"})
             ext = mm.group(1).rsplit(".", 1)[1]
             ctype = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp",
                      "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg", "m4a": "audio/mp4"}[ext]
-            with open(os.path.join(MEDIA_DIR, mm.group(1)), "rb") as f:
+            with open(os.path.join(runtime.MEDIA_DIR, mm.group(1)), "rb") as f:
                 data = f.read()
             rng = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
             if rng and (rng.group(1) or rng.group(2)):  # trình duyệt cần Range để tua audio
@@ -4598,16 +4467,16 @@ class Handler(BaseHTTPRequestHandler):
         p, qs = u.path, parse_qs(u.query)
         arg = lambda k: qs.get(k, [""])[0].strip()
         if p in ("/", "/index.html"):
-            with open(os.path.join(STATIC, "index.html"), "rb") as f:
+            with open(os.path.join(runtime.STATIC, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if p == "/luyen-nghe":  # trang luyện nghe cho lớp học (chiếu lên máy chiếu)
-            with open(os.path.join(STATIC, "luyen-nghe.html"), "rb") as f:
+            with open(os.path.join(runtime.STATIC, "luyen-nghe.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if p == "/qr-test":  # trang quản trị phòng thi QR (chỉ localhost)
-            with open(os.path.join(STATIC, "qr-test.html"), "rb") as f:
+            with open(os.path.join(runtime.STATIC, "qr-test.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if p == "/thi" or re.fullmatch(r"/thi/[A-Za-z0-9]+", p):  # trang sinh viên làm bài qua QR
-            with open(os.path.join(STATIC, "thi.html"), "rb") as f:
+            with open(os.path.join(runtime.STATIC, "thi.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         ts = re.fullmatch(r"/api/test/session/([A-Za-z0-9]+)", p)
         if ts:
@@ -4623,7 +4492,7 @@ class Handler(BaseHTTPRequestHandler):
         if qpre:
             from quality_score import precheck_qr_session
 
-            return self._json(200, precheck_qr_session(int(qpre.group(1)), qbank_db_path=DB_PATH))
+            return self._json(200, precheck_qr_session(int(qpre.group(1)), qbank_db_path=runtime.DB_PATH))
         qe = re.fullmatch(r"/api/qr-sessions/(\d+)/export", p)
         if qe:
             data, fname, ctype = qr_export_session(int(qe.group(1)), arg("fmt") or "csv")
@@ -4675,13 +4544,13 @@ class Handler(BaseHTTPRequestHandler):
             if "page" in qs:  # bảng ngân hàng: trả từng trang và tổng số câu khớp
                 per = min(max(int(arg("per") or 50), 1), 50)  # tối đa 50 câu mỗi trang
                 page_no = max(int(arg("page") or 0), 0)
-                total = q(f"SELECT COUNT(*) AS n FROM ({sql})", args, fetch=True)[0]["n"]
-                rows = q(sql + " LIMIT ? OFFSET ?", args + [per, page_no * per], fetch=True)
+                total = db.q(f"SELECT COUNT(*) AS n FROM ({sql})", args, fetch=True)[0]["n"]
+                rows = db.q(sql + " LIMIT ? OFFSET ?", args + [per, page_no * per], fetch=True)
                 return self._json(200, {"items": [row_to_api(r) for r in rows], "total": total})
-            return self._json(200, [row_to_api(r) for r in q(sql, args, fetch=True)])
+            return self._json(200, [row_to_api(r) for r in db.q(sql, args, fetch=True)])
         one = re.fullmatch(r"/api/questions/(\d+)", p)
         if one:  # một câu, để mở form Sửa không phải tải cả ngân hàng
-            rows = q(QUESTION_SQL + " WHERE qs.id=?", (int(one.group(1)),), fetch=True)
+            rows = db.q(QUESTION_SQL + " WHERE qs.id=?", (int(one.group(1)),), fetch=True)
             if not rows:
                 return self._json(404, {"error": "Câu này không còn trong ngân hàng"})
             return self._json(200, row_to_api(rows[0]))
@@ -4709,7 +4578,7 @@ class Handler(BaseHTTPRequestHandler):
             if ch_ids or tb_id or qt:
                 conds.append("passage_id IS NULL")
             where = ("WHERE " + " AND ".join(conds)) if conds else ""
-            counts = {r["task"]: (r["n"], r["ok"]) for r in q(
+            counts = {r["task"]: (r["n"], r["ok"]) for r in db.q(
                 f"SELECT task, COUNT(*) AS n, SUM(status='da_duyet') AS ok FROM questions {where} GROUP BY task",
                 args, fetch=True)}
             items = [dict(t, count=counts.get(t["code"], (0, 0))[0], approved=counts.get(t["code"], (0, 0))[1] or 0)
@@ -4717,7 +4586,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"skills": SKILLS, "tasks": items, "unclassified": counts.get("", (0, 0))[0]})
         if p == "/api/tags":  # thẻ đang dùng và số câu của từng thẻ
             count = {}
-            for r in q("SELECT tags FROM questions WHERE tags <> ''", fetch=True):
+            for r in db.q("SELECT tags FROM questions WHERE tags <> ''", fetch=True):
                 for t in tags_list(r["tags"]):
                     count[t] = count.get(t, 0) + 1
             return self._json(200, [{"tag": t, "count": n} for t, n in sorted(count.items(), key=lambda x: x[0].lower())])
@@ -4736,7 +4605,7 @@ class Handler(BaseHTTPRequestHandler):
             for v in dup_index().values():
                 if len(v) < 2:
                     continue
-                items = q(QUESTION_SQL + " WHERE qs.id IN (%s) ORDER BY qs.id" % ",".join("?" * len(v)),
+                items = db.q(QUESTION_SQL + " WHERE qs.id IN (%s) ORDER BY qs.id" % ",".join("?" * len(v)),
                           [h[0] for h in v], fetch=True)
                 groups.append({"content": items[0]["content"][:120],
                                "items": [{"id": r["id"], "code": r["code"], "chapter": r["chapter_label"],
@@ -4767,14 +4636,14 @@ class Handler(BaseHTTPRequestHandler):
                               "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                               {"Content-Disposition": 'attachment; filename="mau_nhap_cau_hoi.docx"'})
         if p == "/api/templates":
-            names = sorted(f for f in os.listdir(TPL_DIR) if f.lower().endswith(".docx"))
+            names = sorted(f for f in os.listdir(runtime.TPL_DIR) if f.lower().endswith(".docx"))
             return self._json(200, names)
         if p == "/cham-bai":  # trang quét phiếu trả lời và chấm tự động
-            with open(os.path.join(STATIC, "cham-bai.html"), "rb") as f:
+            with open(os.path.join(runtime.STATIC, "cham-bai.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if p == "/api/omr/exports":  # các lần xuất đề, kèm số câu chấm máy được (0 = bản xuất cũ, chưa có đáp án chấm máy)
             out = []
-            for r in q("SELECT id, created_at, name, codes, config FROM exam_exports ORDER BY id DESC LIMIT 200", fetch=True):
+            for r in db.q("SELECT id, created_at, name, codes, config FROM exam_exports ORDER BY id DESC LIMIT 200", fetch=True):
                 keys = json.loads(r["config"] or "{}").get("omr_keys") or {}
                 out.append({"id": r["id"], "created_at": r["created_at"], "name": r["name"], "codes": r["codes"],
                             "gradable": max((len(v) for v in keys.values()), default=0)})
@@ -4788,11 +4657,11 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/omr/sheet":  # trang in phiếu trả lời / tờ đáp án đục lỗ
             return self._send(200, omr_sheet_html(arg).encode("utf-8"), "text/html; charset=utf-8")
         if p == "/api/exports":  # lịch sử các lần xuất (không kèm nội dung file)
-            return self._json(200, q("""SELECT id, created_at, name, codes, length(data) AS size
+            return self._json(200, db.q("""SELECT id, created_at, name, codes, length(data) AS size
                                         FROM exam_exports ORDER BY id DESC LIMIT 200""", fetch=True))
         fm = re.fullmatch(r"/api/exports/(\d+)/file", p)
         if fm:
-            rows = q("SELECT codes, data, config, created_at FROM exam_exports WHERE id=?", (int(fm.group(1)),), fetch=True)
+            rows = db.q("SELECT codes, data, config, created_at FROM exam_exports WHERE id=?", (int(fm.group(1)),), fetch=True)
             if not rows:
                 return self._json(404, {"error": "không tìm thấy bản xuất"})
             row = rows[0]
@@ -4802,7 +4671,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, row["data"], "application/zip",
                               {"Content-Disposition": attachment_header(fname)})
         if p == "/api/configs":  # cấu trúc đề đã lưu
-            rows = q("SELECT id, name, config, updated_at FROM exam_configs ORDER BY name", fetch=True)
+            rows = db.q("SELECT id, name, config, updated_at FROM exam_configs ORDER BY name", fetch=True)
             for r in rows:
                 r["config"] = json.loads(r["config"] or "{}")
             return self._json(200, rows)
@@ -4858,7 +4727,7 @@ class Handler(BaseHTTPRequestHandler):
             new_id = insert_q(payload)
             save_passage_media(new_id, body)
             warnings = [f"Trùng nội dung với câu {code_of(h[0])} ở chương khác" for h in other[:3]]
-            srow = q("SELECT scope FROM chapters WHERE id=?", (payload["chapter_id"],), fetch=True)
+            srow = db.q("SELECT scope FROM chapters WHERE id=?", (payload["chapter_id"],), fetch=True)
             ch_scope = _parse_scope(srow[0].get("scope")) if srow else None
             cum_scope = _cumulative_scope(payload["chapter_id"]) if srow else None
             lint = validate_question_rules(payload, ch_scope, cum_scope)
@@ -4877,7 +4746,7 @@ class Handler(BaseHTTPRequestHandler):
             dry = bool(b.get("dry_run", True))
             if not tid or not isinstance(items, list) or not items:
                 raise ValueError("Thiếu textbook_id hoặc danh sách items")
-            chs = {r["code"].strip(): r["id"] for r in q("SELECT id, code FROM chapters WHERE textbook_id=?", (tid,), fetch=True)}
+            chs = {r["code"].strip(): r["id"] for r in db.q("SELECT id, code FROM chapters WHERE textbook_id=?", (tid,), fetch=True)}
             updated, missing = [], []
             for it in items:
                 code = str(it.get("code") or "").strip()
@@ -4886,7 +4755,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 scope_json = _clean_scope(it)
                 if not dry:
-                    q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, chs[code]))
+                    db.q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, chs[code]))
                 updated.append(code)
             return self._json(200, {"dry_run": dry, "updated": updated, "missing": missing})
         mc = re.fullmatch(r"/api/chapters/(\d+)/clear", p)
@@ -4922,9 +4791,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("File quá lớn (ảnh tối đa 5 MB, âm thanh tối đa 15 MB)")
             if not raw:
                 raise ValueError("File rỗng")
-            os.makedirs(MEDIA_DIR, exist_ok=True)
+            os.makedirs(runtime.MEDIA_DIR, exist_ok=True)
             fname = f"{os.urandom(16).hex()}.{ext}"
-            with open(os.path.join(MEDIA_DIR, fname), "wb") as f:
+            with open(os.path.join(runtime.MEDIA_DIR, fname), "wb") as f:
                 f.write(raw)
             return self._json(201, {"file": fname, "kind": MEDIA_EXT[ext], "name": os.path.basename(name)[:120]})
         if p == "/api/export/moodle":  # xuất câu hỏi ra Moodle XML: câu đã chọn, hoặc mọi câu đã duyệt
@@ -4940,7 +4809,7 @@ class Handler(BaseHTTPRequestHandler):
             ids = sorted({int(i) for i in b.get("ids", [])})
             if not ids:
                 raise ValueError("Chưa chọn câu nào")
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+            with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
                 cur = conn.execute(f"UPDATE questions SET status=? WHERE id IN ({','.join('?' * len(ids))})", [status] + ids)
                 conn.commit()
                 return self._json(200, {"updated": cur.rowcount})
@@ -4971,7 +4840,7 @@ class Handler(BaseHTTPRequestHandler):
             allow_dup = bool(data.get("allow_dup")) if isinstance(data, dict) else False
             for c in (data.get("configs") or []) if isinstance(data, dict) else []:  # cấu trúc đề đã lưu
                 if str(c.get("name", "")).strip() and isinstance(c.get("config"), dict):
-                    q("""INSERT INTO exam_configs(name, config, updated_at) VALUES(?, ?, ?)
+                    db.q("""INSERT INTO exam_configs(name, config, updated_at) VALUES(?, ?, ?)
                          ON CONFLICT(name) DO UPDATE SET config=excluded.config, updated_at=excluded.updated_at""",
                       (str(c["name"]).strip(), json.dumps(c["config"], ensure_ascii=False), str(c.get("updated_at", ""))))
             for n, item in enumerate(items, 1):
@@ -5002,7 +4871,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/trash/restore":
             return self._json(200, restore_from_trash(self._json_body().get("ids", [])))
         if p == "/api/trash/empty":
-            q("DELETE FROM trash")
+            db.q("DELETE FROM trash")
             return self._json(200, {"ok": True})
         if p == "/api/duplicates/merge":  # giữ một câu, xóa các câu trùng đã chọn (lịch sử chuyển sang câu giữ)
             b = self._json_body()
@@ -5032,7 +4901,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(config, dict) or not config.get("sections"):
                 raise ValueError("Cấu trúc đề không hợp lệ")
             now = datetime.now().isoformat(timespec="seconds")
-            q("""INSERT INTO exam_configs(name, config, updated_at) VALUES(?, ?, ?)
+            db.q("""INSERT INTO exam_configs(name, config, updated_at) VALUES(?, ?, ?)
                  ON CONFLICT(name) DO UPDATE SET config=excluded.config, updated_at=excluded.updated_at""",
               (name, json.dumps(config, ensure_ascii=False), now))
             return self._json(201, {"ok": True})
@@ -5041,7 +4910,7 @@ class Handler(BaseHTTPRequestHandler):
             name = str(body.get("name", "")).strip()
             if not name:
                 raise ValueError("Thiếu tên học phần")
-            q("INSERT INTO courses(name, code) VALUES(?, ?)", (name, str(body.get("code", "")).strip()))
+            db.q("INSERT INTO courses(name, code) VALUES(?, ?)", (name, str(body.get("code", "")).strip()))
             return self._json(201, {"ok": True})
         if p == "/api/textbooks":  # giáo trình đã có cùng tên thì gắn vào học phần này (dùng chung), không tạo bản mới
             b = self._json_body()
@@ -5049,17 +4918,17 @@ class Handler(BaseHTTPRequestHandler):
             if not name or not b.get("course_id"):
                 raise ValueError("Thiếu học phần hoặc tên giáo trình")
             code = str(b.get("code", "")).strip()
-            q("INSERT OR IGNORE INTO textbooks(name, code) VALUES(?, ?)", (name, code))
+            db.q("INSERT OR IGNORE INTO textbooks(name, code) VALUES(?, ?)", (name, code))
             if code:
-                q("UPDATE textbooks SET code=? WHERE name=? AND code=''", (code, name))
-            tid = q("SELECT id FROM textbooks WHERE name=?", (name,), True)[0]["id"]
-            q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)", (int(b["course_id"]), tid))
+                db.q("UPDATE textbooks SET code=? WHERE name=? AND code=''", (code, name))
+            tid = db.q("SELECT id FROM textbooks WHERE name=?", (name,), True)[0]["id"]
+            db.q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)", (int(b["course_id"]), tid))
             return self._json(201, {"ok": True, "id": tid})
         if p == "/api/course_textbooks":  # gắn giáo trình có sẵn vào thêm một học phần
             b = self._json_body()
             if not b.get("course_id") or not b.get("textbook_id"):
                 raise ValueError("Thiếu học phần hoặc giáo trình")
-            q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)",
+            db.q("INSERT OR IGNORE INTO course_textbooks(course_id, textbook_id) VALUES(?, ?)",
               (int(b["course_id"]), int(b["textbook_id"])))
             return self._json(201, {"ok": True})
         if p == "/api/chapters":
@@ -5067,7 +4936,7 @@ class Handler(BaseHTTPRequestHandler):
             code = str(b.get("code", "")).strip()
             if not code or not b.get("textbook_id"):
                 raise ValueError("Thiếu giáo trình hoặc mã chương")
-            q("INSERT INTO chapters(textbook_id, code, title) VALUES(?, ?, ?)",
+            db.q("INSERT INTO chapters(textbook_id, code, title) VALUES(?, ?, ?)",
               (int(b["textbook_id"]), code, str(b.get("title", "")).strip()))
             return self._json(201, {"ok": True})
         self._json(404, {"error": "không tìm thấy"})
@@ -5078,11 +4947,11 @@ class Handler(BaseHTTPRequestHandler):
         sc = re.fullmatch(r"/api/chapters/(\d+)/scope", path)
         if sc:
             rid = int(sc.group(1))
-            if not q("SELECT 1 FROM chapters WHERE id=?", (rid,), fetch=True):
+            if not db.q("SELECT 1 FROM chapters WHERE id=?", (rid,), fetch=True):
                 return self._json(404, {"error": "Chương không tồn tại"})
             b = self._json_body()
             scope_json = _clean_scope(b.get("scope") if "scope" in b else b)
-            q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, rid))
+            db.q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, rid))
             return self._json(200, {"ok": True, "scope": json.loads(scope_json)})
         rn = re.fullmatch(r"/api/(courses|textbooks|chapters)/(\d+)", path)
         if rn:  # sửa tên/mã học phần, giáo trình, chương
@@ -5092,20 +4961,20 @@ class Handler(BaseHTTPRequestHandler):
                 name = str(b.get("name", "")).strip()
                 if not name:
                     raise ValueError("Thiếu tên học phần")
-                q("UPDATE courses SET name=?, code=? WHERE id=?", (name, str(b.get("code", "")).strip(), rid))
+                db.q("UPDATE courses SET name=?, code=? WHERE id=?", (name, str(b.get("code", "")).strip(), rid))
             elif kind == "textbooks":
                 name = str(b.get("name", "")).strip()
                 if not name:
                     raise ValueError("Thiếu tên giáo trình")
                 try:
-                    q("UPDATE textbooks SET name=?, code=? WHERE id=?", (name, str(b.get("code", "")).strip(), rid))
+                    db.q("UPDATE textbooks SET name=?, code=? WHERE id=?", (name, str(b.get("code", "")).strip(), rid))
                 except sqlite3.IntegrityError:
                     raise ValueError("Đã có giáo trình cùng tên")
             else:
                 code = str(b.get("code", "")).strip()
                 if not code:
                     raise ValueError("Thiếu mã chương")
-                q("UPDATE chapters SET code=?, title=? WHERE id=?", (code, str(b.get("title", "")).strip(), rid))
+                db.q("UPDATE chapters SET code=?, title=? WHERE id=?", (code, str(b.get("title", "")).strip(), rid))
             return self._json(200, {"ok": True})
         pm = re.fullmatch(r"/api/passages/(\d+)", path)
         if pm:
@@ -5113,7 +4982,7 @@ class Handler(BaseHTTPRequestHandler):
             if "content" in b:
                 update_passage(int(pm.group(1)), b.get("content", ""))
             if isinstance(b.get("media"), list):
-                if not q("SELECT 1 FROM passages WHERE id=?", (int(pm.group(1)),), True):
+                if not db.q("SELECT 1 FROM passages WHERE id=?", (int(pm.group(1)),), True):
                     raise ValueError("Đoạn văn không tồn tại")
                 set_passage_media(int(pm.group(1)), b["media"])
             return self._json(200, {"ok": True})
@@ -5121,7 +4990,7 @@ class Handler(BaseHTTPRequestHandler):
         if cm:  # thông tin đề thi gắn với học phần, tự điền khi xuất đề
             body = self._json_body()
             meta = {k: str(body.get(k, "")).strip() for k in EXAM_META_KEYS}
-            q("UPDATE courses SET exam_meta=? WHERE id=?",
+            db.q("UPDATE courses SET exam_meta=? WHERE id=?",
               (json.dumps(meta, ensure_ascii=False), int(cm.group(1))))
             return self._json(200, {"ok": True})
         m = re.fullmatch(r"/api/questions/(\d+)", urlparse(self.path).path)
@@ -5136,7 +5005,7 @@ class Handler(BaseHTTPRequestHandler):
         if same:
             raise ValueError(f"Câu này đã có trong cùng chương ({code_of(same[0][0])}). Hãy sửa nội dung nếu muốn lưu thêm.")
         payload["passage_id"] = resolve_passage(payload["chapter_id"], payload["passage"])
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
             conn.execute("PRAGMA foreign_keys = ON")
             cur = conn.execute("""UPDATE questions SET chapter_id=:chapter_id, bloom=:bloom, qtype=:qtype, content=:content,
                  options=:options, answer=:answer, solution=:solution, transcript=:transcript, translation=:translation, passage=:passage, passage_id=:passage_id, rubric=:rubric,
@@ -5157,7 +5026,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         cfg = re.fullmatch(r"/api/configs/(\d+)", path)
         if cfg:
-            q("DELETE FROM exam_configs WHERE id=?", (int(cfg.group(1)),))
+            db.q("DELETE FROM exam_configs WHERE id=?", (int(cfg.group(1)),))
             return self._json(200, {"ok": True})
         qrs = re.fullmatch(r"/api/qr-sessions/(\d+)", path)
         if qrs:
@@ -5165,11 +5034,11 @@ class Handler(BaseHTTPRequestHandler):
         ln = re.fullmatch(r"/api/course_textbooks/(\d+)/(\d+)", path)
         if ln:  # gỡ giáo trình khỏi học phần; giáo trình còn chương thì phải còn ít nhất một học phần
             cid, tid = int(ln.group(1)), int(ln.group(2))
-            left = q("SELECT COUNT(*) AS n FROM course_textbooks WHERE textbook_id=? AND course_id<>?", (tid, cid), True)[0]["n"]
-            has_chapters = q("SELECT COUNT(*) AS n FROM chapters WHERE textbook_id=?", (tid,), True)[0]["n"]
+            left = db.q("SELECT COUNT(*) AS n FROM course_textbooks WHERE textbook_id=? AND course_id<>?", (tid, cid), True)[0]["n"]
+            has_chapters = db.q("SELECT COUNT(*) AS n FROM chapters WHERE textbook_id=?", (tid,), True)[0]["n"]
             if not left and has_chapters:
                 raise ValueError("Giáo trình còn chương, phải còn ít nhất một học phần (hoặc xóa giáo trình trước)")
-            q("DELETE FROM course_textbooks WHERE course_id=? AND textbook_id=?", (cid, tid))
+            db.q("DELETE FROM course_textbooks WHERE course_id=? AND textbook_id=?", (cid, tid))
             return self._json(200, {"ok": True})
         tk = re.fullmatch(r"/api/tasks/([a-z0-9-]+)", path)
         if tk:  # xóa dạng bài riêng (không còn câu nào dùng)
@@ -5177,17 +5046,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         tr = re.fullmatch(r"/api/trash/(\d+)", path)
         if tr:
-            q("DELETE FROM trash WHERE id=?", (int(tr.group(1)),))
+            db.q("DELETE FROM trash WHERE id=?", (int(tr.group(1)),))
             return self._json(200, {"ok": True})
         ex = re.fullmatch(r"/api/exports/(\d+)", path)
         if ex:
-            q("DELETE FROM exam_exports WHERE id=?", (int(ex.group(1)),))
+            db.q("DELETE FROM exam_exports WHERE id=?", (int(ex.group(1)),))
             return self._json(200, {"ok": True})
         m = re.fullmatch(r"/api/(questions|courses|textbooks|chapters)/(\d+)", path)
         if not m:
             return self._json(404, {"error": "không tìm thấy"})
         if m.group(1) == "chapters":  # đoạn văn không còn câu nào trong chương thì xóa theo
-            q("DELETE FROM passages WHERE chapter_id=? AND id NOT IN (SELECT passage_id FROM questions WHERE passage_id IS NOT NULL)",
+            db.q("DELETE FROM passages WHERE chapter_id=? AND id NOT IN (SELECT passage_id FROM questions WHERE passage_id IS NOT NULL)",
               (int(m.group(2)),))
         table = {"questions": "questions", "courses": "courses",
                  "textbooks": "textbooks", "chapters": "chapters"}[m.group(1)]
@@ -5195,11 +5064,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, trash_questions([int(m.group(2))]))
             return
         if table == "textbooks":  # gỡ mọi liên kết học phần trước; giáo trình còn chương thì không xóa
-            if q("SELECT COUNT(*) AS n FROM chapters WHERE textbook_id=?", (int(m.group(2)),), True)[0]["n"]:
+            if db.q("SELECT COUNT(*) AS n FROM chapters WHERE textbook_id=?", (int(m.group(2)),), True)[0]["n"]:
                 raise ValueError("Còn dữ liệu bên trong (câu hỏi, giáo trình hoặc chương), không thể xóa")
-            q("DELETE FROM course_textbooks WHERE textbook_id=?", (int(m.group(2)),))
+            db.q("DELETE FROM course_textbooks WHERE textbook_id=?", (int(m.group(2)),))
         try:
-            q(f"DELETE FROM {table} WHERE id=?", (int(m.group(2)),))
+            db.q(f"DELETE FROM {table} WHERE id=?", (int(m.group(2)),))
         except sqlite3.IntegrityError:
             raise ValueError("Còn dữ liệu bên trong (câu hỏi, giáo trình hoặc chương), không thể xóa")
         self._json(200, {"ok": True})
@@ -5207,7 +5076,7 @@ class Handler(BaseHTTPRequestHandler):
     # --- xuất đề
     def _export(self, body):
         tpl = os.path.basename(body.get("template", ""))
-        tpl_path = os.path.join(TPL_DIR, tpl)
+        tpl_path = os.path.join(runtime.TPL_DIR, tpl)
         if not tpl or not os.path.isfile(tpl_path):
             raise ValueError("Chưa chọn template hợp lệ")
         variants = max(1, int(body.get("variants", 1)))
@@ -5225,7 +5094,7 @@ class Handler(BaseHTTPRequestHandler):
         if furigana.endswith("+auto") and _get_kakasi() is None:
             raise ValueError("Chưa cài pykakasi nên không tự thêm furigana được (pip install pykakasi)")
         key_name = os.path.basename(body.get("key_template") or "phieu_dap_an.docx")
-        key_tpl_path = os.path.join(TPL_DIR, key_name)
+        key_tpl_path = os.path.join(runtime.TPL_DIR, key_name)
         usage = usage_map()
         counts = usage_counts()
         # seed: cùng seed và cùng lịch sử dùng thì chọn lại đúng các câu cũ; mỗi lần xuất có seed riêng
@@ -5294,7 +5163,7 @@ class Handler(BaseHTTPRequestHandler):
                         listening_made += 1
                 for _, _, it in flatten(exam):  # âm thanh của câu trong đề được đưa vào thư mục Am_thanh
                     for m in (it.get("media") or []) + (it.get("passage_media") or []):
-                        path = os.path.join(MEDIA_DIR, m["file"])
+                        path = os.path.join(runtime.MEDIA_DIR, m["file"])
                         if m["kind"] == "audio" and os.path.isfile(path) and f"Am_thanh/{m['file']}" not in z.namelist():
                             z.write(path, f"Am_thanh/{m['file']}")
                 if key_separate:
@@ -5307,9 +5176,9 @@ class Handler(BaseHTTPRequestHandler):
         record_usage(usage_rows)
         data = out.getvalue()
         if body.get("save_history", True):  # lưu bản xuất để tải lại hoặc in lại đáp án
-            if q("SELECT COUNT(*) AS n FROM exam_exports", fetch=True)[0]["n"] > 100:
-                q("DELETE FROM exam_exports")  # quá 100 bản: reset lịch sử về 0, coi như chưa xuất lần nào
-            q("INSERT INTO exam_exports(created_at, name, codes, config, data) VALUES(?,?,?,?,?)",
+            if db.q("SELECT COUNT(*) AS n FROM exam_exports", fetch=True)[0]["n"] > 100:
+                db.q("DELETE FROM exam_exports")  # quá 100 bản: reset lịch sử về 0, coi như chưa xuất lần nào
+            db.q("INSERT INTO exam_exports(created_at, name, codes, config, data) VALUES(?,?,?,?,?)",
               (now, exam_name, ", ".join(codes),
                json.dumps({"meta": body.get("meta", {}), "variants": variants, "start": start,
                            "prefix": prefix, "template": tpl, "seed": seed,
@@ -5326,7 +5195,7 @@ class Handler(BaseHTTPRequestHandler):
 # ---------------------------------------------------------------- chấm phiếu trắc nghiệm (OMR)
 def omr_export(export_id):
     """Đáp án chấm máy của một lần xuất đề: {id, name, codes, keys: {mã đề: [câu]}, spec}."""
-    rows = q("SELECT id, created_at, name, codes, config FROM exam_exports WHERE id=?", (int(export_id or 0),), fetch=True)
+    rows = db.q("SELECT id, created_at, name, codes, config FROM exam_exports WHERE id=?", (int(export_id or 0),), fetch=True)
     if not rows:
         raise ValueError("Không tìm thấy lần xuất đề này")
     cfg = json.loads(rows[0]["config"] or "{}")
@@ -5485,12 +5354,12 @@ def reset_usage(body):
     else:
         raise ValueError("Phạm vi reset không hợp lệ")
     auto_backup()  # bản sao đầy đủ của hôm nay (đã gồm lịch sử dùng)
-    rows = [{k: r[k] for k in r.keys()} for r in q(f"SELECT * FROM exam_usage WHERE {where}", args, fetch=True)]
+    rows = [{k: r[k] for k in r.keys()} for r in db.q(f"SELECT * FROM exam_usage WHERE {where}", args, fetch=True)]
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     snap = os.path.join(BACKUP_DIR, f"truoc_reset_{stamp}.json")
     with open(snap, "w", encoding="utf-8") as f:
         json.dump({"scope": scope, "ids": body.get("ids", []), "usage": rows}, f, ensure_ascii=False, indent=1)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         n = conn.execute(f"DELETE FROM exam_usage WHERE {where}", args).rowcount
         conn.commit()
     return {"deleted": n, "snapshot": os.path.basename(snap)}
@@ -5505,7 +5374,7 @@ def item_analysis(tables):
     if len(rows) < 2:
         raise ValueError("Bảng điểm cần dòng tiêu đề và ít nhất một sinh viên")
     head = [h.strip() for h in rows[0]]
-    known = {r["code"]: r["id"] for r in q("SELECT id, code FROM questions WHERE code IS NOT NULL", fetch=True)}
+    known = {r["code"]: r["id"] for r in db.q("SELECT id, code FROM questions WHERE code IS NOT NULL", fetch=True)}
     cols, unknown = [], []
     for idx, h in enumerate(head[1:], 1):
         if h in known:
@@ -5735,7 +5604,7 @@ def _mx(text):
 
 def _mfile(m):
     """Thẻ <file> nhúng file đính kèm (base64) để Moodle lưu cùng câu hỏi."""
-    path = os.path.join(MEDIA_DIR, m["file"])
+    path = os.path.join(runtime.MEDIA_DIR, m["file"])
     if not os.path.isfile(path):
         return ""
     b64 = base64.b64encode(open(path, "rb").read()).decode()
@@ -5770,7 +5639,7 @@ def moodle_xml(ids=None):
     if ids:
         where += f" AND qs.id IN ({','.join('?' * len(ids))})"
         args = [int(i) for i in ids]
-    rows = [row_to_api(r) for r in q(QUESTION_SQL + f" {where} ORDER BY qs.id", args, fetch=True)]
+    rows = [row_to_api(r) for r in db.q(QUESTION_SQL + f" {where} ORDER BY qs.id", args, fetch=True)]
     out, cats = [], set()
     for r in rows:
         parts = [str(x).replace("/", "-") for x in (r["course"], r["textbook"], r["chapter_code"])]  # học phần đại diện

@@ -9,6 +9,8 @@ from docx import Document
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import db  # noqa: E402
+import runtime  # noqa: E402
 import omr  # noqa: E402
 
 
@@ -83,8 +85,8 @@ def test_match_code_and_manual_keys():
 
 @pytest.fixture
 def bank(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
-    monkeypatch.setattr(app, "TPL_DIR", str(tmp_path / "tpl"))
+    monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
+    monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
     monkeypatch.setattr(app, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
@@ -118,7 +120,7 @@ def test_export_stores_keys_and_results_saved(bank):
 
 
 def test_mc_template_has_placeholders(bank):
-    path = os.path.join(app.TPL_DIR, app.MC_TEMPLATE)
+    path = os.path.join(runtime.TPL_DIR, app.MC_TEMPLATE)
     assert os.path.isfile(path)
     text = "\n".join(p.text for p in app._every_paragraph(Document(path)))
     assert "{{MA_DE}}" in text and "{{CAU_HOI}}" in text and "PHIẾU TRẢ LỜI TRẮC NGHIỆM" in text
