@@ -16,6 +16,7 @@ MAX_OPTS = 4
 SHEET_VERSION = 2
 LEGACY_MAX_OPTS = 8  # phiếu v1 đọc tối đa 8 phương án (chỉ để chấm bài cũ)
 BUBBLE_R = 2.0
+LEGACY_LETTERS = "ABCDEFGH"  # R3c: bảng chữ phiếu v1 (chỉ đọc phiếu cũ)
 # lưới trắc nghiệm
 TN_LABEL_W, TN_PITCH_X, TN_PITCH_Y, TN_GROUP_GAP, TN_COL_GAP = 9.0, 6.0, 5.5, 2.5, 5.0
 # khối đúng/sai: mỗi câu 4 ý a–d, mỗi ý hai ô Đ / S
@@ -85,6 +86,7 @@ def layout(spec):
     # điểm giấy trắng để lấy mức sáng tham chiếu (lề, khoảng trống giữa các khối)
     out["white"] = [[14, 40], [14, 150], [14, 250], [196, 40], [196, 150], [196, 250], [105, 4.5], [60, 280]]
     y = AREA_Y0
+    alpha = LEGACY_LETTERS if s.get("v") == 1 else LETTERS
     if s["tn"]:
         colw = TN_LABEL_W + s["opts"] * TN_PITCH_X + TN_COL_GAP
         ncols = max(1, int((AREA_X1 - AREA_X0 + TN_COL_GAP) // colw))
@@ -105,7 +107,7 @@ def layout(spec):
                 ry = y + 5 + r * TN_PITCH_Y + (r // 5) * TN_GROUP_GAP + TN_PITCH_Y / 2
                 out["tn"].append({"n": n, "y": round(ry, 2), "label_x": round(x0 + TN_LABEL_W - 1.5, 2),
                                   "bubbles": [{"x": round(x0 + TN_LABEL_W + k * TN_PITCH_X + TN_PITCH_X / 2, 2),
-                                               "y": round(ry, 2), "opt": LETTERS[k]} for k in range(s["opts"])]})
+                                   "y": round(ry, 2), "opt": alpha[k]} for k in range(s["opts"])]})
         y += h + 6
     if s["ds"]:
         per_row = int((AREA_X1 - AREA_X0) // DS_W)
@@ -190,10 +192,11 @@ def sheet_svg(spec, title="", subtitle="", key=None, code=""):
         for i, ln in enumerate(lines):
             parts.append(_t(gx, 46 + i * 6, ln, 3 if i else 3.2, weight="bold" if not i else "normal"))
     if s["tn"]:
+        alpha = LEGACY_LETTERS if s.get("v") == 1 else LETTERS
         parts.append(_t(AREA_X0, AREA_Y0 - 2.5, "PHẦN TRẮC NGHIỆM (chọn một phương án)", 3, weight="bold", fill=pink))
         for col in L["tn_cols"]:
             for k in range(s["opts"]):
-                parts.append(_t(col["x"] + TN_LABEL_W + k * TN_PITCH_X + TN_PITCH_X / 2, col["y"] + 3.6, LETTERS[k],
+                parts.append(_t(col["x"] + TN_LABEL_W + k * TN_PITCH_X + TN_PITCH_X / 2, col["y"] + 3.6, alpha[k],
                                 2.8, "middle", "bold", pink))
         for row in L["tn"]:
             parts.append(_t(row["label_x"], row["y"] + 1.1, row["n"], 3, "end", "bold"))
