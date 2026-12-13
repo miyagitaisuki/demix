@@ -28,7 +28,8 @@ COLUMN_TO_HEADER = {
     "translation": "Dịch", "clo": "CLO", "tags": "Thẻ", "word_limit": "Số từ", "status": "Trạng thái", "task": "Dạng bài",
 }
 # cột do app tự quản lý, không nằm trong file nhập (hình/âm thanh, điểm, rubric, khóa nội bộ)
-NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric"}
+NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric",
+                "jlpt_level", "section"}  # PR-R1: app quản lý, chưa đưa vào bộ nhập/xuất
 
 
 def question_columns(src):

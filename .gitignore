@@ -1,0 +1,50 @@
+# Artefact sinh ra khi chạy/dev — không đưa vào repo công khai
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+build/
+dist/
+*.spec
+*.log
+.venv/
+venv/
+env/
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage.xml
+.coverage
+htmlcov/
+
+# CSDL cục bộ (kho đề chỉ commit mã nguồn, không commit dữ liệu)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Hệ điều hành / trình soạn thảo
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# Khoá bí mật — tuyệt đối không commit
+.env
+.env.*
+*.pem
+*.key
+client_secret*.json
+google_token.json
+*_token.json
+
+# Ngoại lệ: dữ liệu mẫu và template phải nằm trong repo
+!qbank/mau_goc/
+!qbank/mau_nhap/
+!qbank/templates/

@@ -1,6 +1,47 @@
 #!/bin/sh
-# Chặn commit nếu mcp_server.py không còn khớp app.py. Bật một lần: git config core.hooksPath .githooks
-cd "$(git rev-parse --show-toplevel)/qbank" || exit 0
-PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
-$PY tools/check_mcp_sync.py || { echo "Commit bị chặn: cập nhật mcp_server.py rồi chạy tools/check_mcp_sync.py --update" >&2; exit 1; }
-$PY tools/check_db_sync.py || { echo "Commit bị chặn: cột CSDL, bộ nhập/xuất và file mẫu nhập chưa khớp (xem tools/check_db_sync.py; dựng lại mẫu: python3 tools/build_import_samples.py)" >&2; exit 1; }
+# Hook pre-commit FAIL-CLOSED: thiếu điều kiện để kiểm tra thì CHẶN commit, không cho đi tiếp.
+# Bật một lần cho mỗi bản clone: git config core.hooksPath .githooks
+set -u
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    echo "pre-commit: không xác định được thư mục gốc repo — chặn commit." >&2
+    exit 1
+}
+
+QB="$ROOT/qbank"
+if [ ! -d "$QB" ]; then
+    echo "pre-commit: không thấy thư mục qbank ($QB) — chặn commit (fail-closed)." >&2
+    exit 1
+fi
+cd "$QB" || {
+    echo "pre-commit: không vào được $QB — chặn commit." >&2
+    exit 1
+}
+
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1; then
+    PY=python
+else
+    echo "pre-commit: không tìm thấy python3/python — chặn commit (không thể kiểm tra đồng bộ)." >&2
+    exit 1
+fi
+
+for TOOL in tools/check_mcp_sync.py tools/check_db_sync.py; do
+    if [ ! -f "$TOOL" ]; then
+        echo "pre-commit: thiếu $TOOL — chặn commit (không thể kiểm tra)." >&2
+        exit 1
+    fi
+done
+
+"$PY" tools/check_mcp_sync.py || {
+    echo "Commit bị chặn: cập nhật mcp_server.py rồi chạy tools/check_mcp_sync.py --update" >&2
+    exit 1
+}
+
+"$PY" tools/check_db_sync.py || {
+    echo "Commit bị chặn: cột CSDL, bộ nhập/xuất và file mẫu nhập chưa khớp (xem tools/check_db_sync.py; dựng lại mẫu: python3 tools/build_import_samples.py)" >&2
+    exit 1
+}
+
+exit 0

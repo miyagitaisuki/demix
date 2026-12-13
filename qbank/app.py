@@ -42,6 +42,7 @@ from docx.shared import Pt, Cm
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 import omr
+from chapter_code import normalize_chapter_code
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):  # chạy từ file đóng gói PyInstaller
@@ -473,6 +474,10 @@ def init_storage():
     ensure_column("questions", "clo", "TEXT NOT NULL DEFAULT ''")  # chuẩn đầu ra học phần, ví dụ CLO1
     ensure_column("questions", "rubric", "TEXT NOT NULL DEFAULT ''")  # tự luận: tiêu chí × 5 mức (JSON)
     ensure_column("questions", "tags", "TEXT NOT NULL DEFAULT ''")  # thẻ, lưu dạng ",thẻ1,thẻ2,"
+    # PR-R1: phân loại JLPT (N5..N1) và phần thi (moji/goi/dokkai/choukai...) ngay trên câu hỏi.
+    # Idempotent: ensure_column chỉ ALTER khi cột chưa có, gọi lại nhiều lần vẫn an toàn.
+    ensure_column("questions", "jlpt_level", "TEXT NOT NULL DEFAULT ''")
+    ensure_column("questions", "section", "TEXT NOT NULL DEFAULT ''")
     ensure_column("questions", "media", "TEXT NOT NULL DEFAULT '[]'")  # [{kind, file, name, tts?}]
     ensure_column("questions", "transcript", "TEXT NOT NULL DEFAULT ''")  # câu nghe: kịch bản/lời thoại (furigana {漢|かな})
     ensure_column("questions", "translation", "TEXT NOT NULL DEFAULT ''")  # bản dịch tiếng Việt của transcript
@@ -4435,7 +4440,7 @@ def mechanical_audit(body):
             "id": item["id"],
             "code": item["code"],
             "chapter_id": item["chapter_id"],
-            "chapter_code": item.get("chapter_code", ""),
+            "chapter_code": normalize_chapter_code(item),
             "chapter_label": item.get("chapter_label", ""),
             "qtype": item.get("qtype", ""),
             "task": item.get("task", ""),
