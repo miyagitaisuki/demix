@@ -152,3 +152,21 @@ def q(sql, args=(), fetch=False):
 
 
 __all__ = [n for n in dir() if not n.startswith("_")]
+
+
+# --- hằng SQL dùng chung (chuyển từ app.py để phá chu trình, R3a bước 4) ---
+CHAPTER_LABEL = "t.name || ' / ' || ch.code || CASE WHEN ch.title <> '' THEN ' - ' || ch.title ELSE '' END"
+
+PRIMARY_COURSE = "(SELECT {col} FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id WHERE ct.textbook_id = t.id ORDER BY co.id LIMIT 1)"
+
+QUESTION_SQL = f"""SELECT qs.*, ch.code AS chapter_code, ch.title AS chapter_title,
+    (SELECT COUNT(DISTINCT u.used_at) FROM exam_usage u WHERE u.question_id = qs.id) AS used_count,
+    ch.id AS chapter_id, t.id AS textbook_id, t.name AS textbook, t.code AS textbook_code,
+    COALESCE({PRIMARY_COURSE.format(col="co.id")}, 0) AS course_id,
+    COALESCE({PRIMARY_COURSE.format(col="co.name")}, '') AS course,
+    (SELECT GROUP_CONCAT(name, ', ') FROM (SELECT co.name FROM course_textbooks ct JOIN courses co ON co.id = ct.course_id
+        WHERE ct.textbook_id = t.id ORDER BY co.id)) AS courses_all,
+    ({CHAPTER_LABEL}) AS chapter_label
+    FROM questions qs
+    JOIN chapters ch ON ch.id = qs.chapter_id
+    JOIN textbooks t ON t.id = ch.textbook_id"""

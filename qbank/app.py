@@ -334,7 +334,7 @@ def textts_audio(script, engine="aivis", level=None):
     with open(os.path.join(runtime.MEDIA_DIR, fname), "wb") as f:
         f.write(audio)
     return {"kind": "audio", "file": fname, "name": f"{stem}.mp3", "duration_s": res.get("duration_s"),
-            "tts": norm_tts({"script": raw_script, "engine": engine, "level": level})}
+            "tts": validation.norm_tts({"script": raw_script, "engine": engine, "level": level})}
 
 
 def _audio_of(media):
@@ -704,35 +704,15 @@ def get_tree():
                     (SELECT COUNT(*) FROM questions qs WHERE qs.chapter_id = ch.id) AS count
                     FROM chapters ch ORDER BY ch.code""", fetch=True)
     for ch in chapters:
-        ch["scope"] = _parse_scope(ch.get("scope"))
+        ch["scope"] = validation._parse_scope(ch.get("scope"))
     return {"courses": courses, "textbooks": textbooks, "chapters": chapters}
 
 
 # ---------------------------------------------------------------- validation
-def normalize_ds(ans, n):
-    """Đáp án đúng/sai: 'Đ S Đ' / 'DSD' / 'Đ,S,Đ' -> 'DSD' (D = Đúng, S = Sai), đủ n ý."""
-    letters = [("D" if c in "ĐD" else "S") for c in ans.upper() if c in "ĐDS"]
-    if len(letters) != n:
-        raise ValueError(f"Đáp án đúng/sai cần đủ {n} ý (Đ hoặc S)")
-    return "".join(letters)
+import validation  # R3a: kiểm tra dữ liệu
+from validation import *  # noqa: F401,F403  (R3a: clean_question/norm_*/dup_*)
 
 
-def norm_tags(value):
-    """Thẻ từ chuỗi "a, b" hoặc danh sách -> chuỗi lưu ",a,b,". Bỏ trùng (không phân biệt hoa thường), tối đa 15 thẻ."""
-    if isinstance(value, str):
-        parts = re.split(r"[,;，]", value)
-    else:
-        parts = [str(x) for x in (value or [])]
-    out, seen = [], set()
-    for t in parts:
-        t = re.sub(r"\s+", " ", t).strip()[:30]
-        if not t or t.lower() in seen:
-            continue
-        if len(out) >= 15:
-            raise ValueError("Mỗi câu tối đa 15 thẻ")
-        seen.add(t.lower())
-        out.append(t)
-    return "," + ",".join(out) + "," if out else ""
 
 
 IMG_OPT = re.compile(r"\[(?:hình|hinh)\s*:\s*([^\]]+?)\s*\]", re.I)  # phương án ảnh: [hình: tên ảnh] (tên ảnh đã đính kèm câu)
@@ -750,160 +730,18 @@ def option_image(opt, media):
     return ""
 
 
-def norm_media(value):
-    """Danh sách file đính kèm câu: chỉ nhận file đã có trong thư mục media."""
-    out = []
-    for m in value or []:
-        f = str((m or {}).get("file", ""))
-        if not MEDIA_NAME.fullmatch(f) or not os.path.isfile(os.path.join(runtime.MEDIA_DIR, f)):
-            raise ValueError("File đính kèm không còn tồn tại, hãy tải lên lại")
-        item = {"kind": MEDIA_EXT[f.rsplit(".", 1)[1]], "file": f, "name": str(m.get("name", f))[:120]}
-        tts = norm_tts(m.get("tts"))
-        if tts and item["kind"] == "audio":
-            item["tts"] = tts
-        out.append(item)
-    if len(out) > 4:
-        raise ValueError("Mỗi câu tối đa 4 file đính kèm")
-    return out
 
 
-def norm_tts(value):
-    """Kịch bản đã dùng để tạo file nghe bằng textts (lưu kèm file để sửa và tạo lại)."""
-    if not isinstance(value, dict) or not str(value.get("script", "")).strip():
-        return None
-    engine = value.get("engine") if value.get("engine") in TEXTTS_ENGINES else "aivis"
-    level = value.get("level") if value.get("level") in ("N5", "N4", "N3", "N2", "N1") else ""
-    return {"script": str(value["script"]).strip()[:5000], "engine": engine, "level": level}
 
 
-def tags_list(stored):
-    return [t for t in (stored or "").split(",") if t]
 
 
 # Câu đối đáp (từ hai người trở lên, ví dụ "A: ... / B: ..."): mặc định CLO3 (nghe hiểu, phát âm)
 SPEAKER_LINE = re.compile(r"(?m)^\s*([^\n:：]{1,12})\s*[:：]")
 
 
-def is_dialogue(*texts):
-    labels = set()
-    for t in texts:
-        for m in SPEAKER_LINE.finditer(t or ""):
-            lab = m.group(1).strip().lower()
-            if lab and not re.match(r"^(câu|bài|đáp|phần|\d)", lab):
-                labels.add(lab)
-    return len(labels) >= 2
 
 
-def clean_question(data):
-    try:
-        chapter_id = int(data.get("chapter_id", 0))
-    except (TypeError, ValueError):
-        raise ValueError("Thiếu chương của câu hỏi")
-    if not db.q("SELECT id FROM chapters WHERE id=?", (chapter_id,), True):
-        raise ValueError("Chương không tồn tại")
-    content = str(data.get("content", "")).strip()
-    qtype = str(data.get("qtype", "TN")).upper()
-    try:
-        bloom = int(data.get("bloom", 1))
-    except (TypeError, ValueError):
-        raise ValueError("Mức Bloom phải là số 1-5")
-    options = [str(o).strip() for o in data.get("options", []) if str(o).strip()]
-    answer = str(data.get("answer", "")).strip()
-    if qtype == "TN":
-        answer = answer.upper()
-    solution = str(data.get("solution", "")).strip()
-    transcript = str(data.get("transcript") or "").strip()[:8000]
-    translation = str(data.get("translation") or "").strip()[:8000]
-    if not content:
-        raise ValueError("Thiếu nội dung câu hỏi")
-    if not 1 <= bloom <= 5:
-        raise ValueError("Mức Bloom phải từ 1 đến 5")
-    if qtype not in QTYPES:
-        raise ValueError("Loại câu phải là TN, DS, DT hoặc TL")
-    tags_norm = norm_tags(data.get("tags", ""))
-    passage = str(data.get("passage", "")).strip()
-    media = norm_media(data.get("media") or [])
-    jlpt_level = str(data.get("jlpt_level") or "").strip().upper()
-    if jlpt_level and jlpt_level not in JLPT_LEVELS:
-        raise ValueError("JLPT phải là N5, N4, N3, N2, N1 hoặc để trống")
-    section = str(data.get("section") or "").strip().lower()[:32]
-    task = resolve_task(data.get("task"))
-    if not task:  # chưa chọn dạng bài: đoán từ câu lệnh, phương án, đoạn văn, giáo trình
-        tb = db.q("SELECT t.name FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id WHERE ch.id=?", (chapter_id,), True)
-        audio = any(m["kind"] == "audio" for m in media) or \
-            any(m.get("kind") == "audio" for m in (data.get("passage_media") or []) if isinstance(m, dict))
-        task = guess_task(qtype, content, options, tags_norm, passage, (tb[0].get("name") or "") if tb else "", audio)
-    t_qtype, t_tag = TASK_TAGS.get(task, ("", ""))
-    if t_tag and t_qtype == qtype and f",{t_tag.lower()}," not in tags_norm.lower():
-        tags_norm = norm_tags(tags_list(tags_norm) + [t_tag])  # dạng bài có thẻ đi kèm (TFNG, nối tiêu đề, ghi nhãn)
-    try:
-        word_limit = int(data.get("word_limit") or 0)
-    except (TypeError, ValueError):
-        raise ValueError("Giới hạn số từ phải là số nguyên")
-    if qtype != "DT":
-        word_limit = 0  # chỉ điền từ mới có giới hạn số từ
-    if qtype == "TN" and TFNG_TAG in tags_norm.lower():
-        # Đúng / sai / không có thông tin (kiểu IELTS): 3 phương án cố định, đáp án là A, B hoặc C
-        options = list(TFNG_OPTIONS)
-        if answer not in LETTERS[:3]:
-            raise ValueError("Đúng/Sai/Không có thông tin: đáp án là A (正), B (誤) hoặc C (情報なし)")
-    if qtype == "TN":
-        if len(options) < 2:
-            raise ValueError("Trắc nghiệm cần ít nhất 2 phương án")
-        limit = MATCH_MAX_OPTIONS if MATCH_TAG in tags_norm.lower() else 8
-        if len(options) > limit:
-            raise ValueError(f"Trắc nghiệm tối đa {limit} phương án")
-        if answer not in LETTERS[:len(options)]:
-            raise ValueError("Đáp án không hợp lệ")
-    elif qtype == "DS":
-        if not 1 <= len(options) <= 8:
-            raise ValueError("Đúng/sai cần từ 1 đến 8 ý")
-        answer = normalize_ds(answer, len(options))
-    elif qtype == "DT":
-        if not answer:
-            raise ValueError("Thiếu đáp án điền từ (nhiều đáp án chấp nhận cách nhau bằng |)")
-        if word_limit and not 1 <= word_limit <= 20:
-            raise ValueError("Giới hạn số từ điền từ phải từ 1 đến 20 (0 = không giới hạn)")
-        options = []
-    else:  # TL: giữ đáp án/gợi ý chấm nếu có
-        options = []
-    clo = str(data.get("clo", "")).strip()[:20]
-    if not clo and is_dialogue(content, passage):  # câu đối đáp mặc định là CLO3
-        clo = "CLO3"
-    tags = tags_norm
-    status = str(data.get("status") or "nhap")
-    if status not in STATUSES:
-        raise ValueError("Trạng thái phải là Nháp, Đã duyệt hoặc Ngưng dùng")
-    raw = data.get("points")
-    points = None
-    if raw not in (None, ""):
-        try:
-            points = float(str(raw).replace(",", "."))
-        except ValueError:
-            raise ValueError("Điểm phải là số, ví dụ 0,5 hoặc 2")
-        if not 0 < points <= 10:
-            raise ValueError("Điểm của câu phải từ 0 đến 10")
-    rubric = []  # tự luận: mỗi tiêu chí có điểm và mô tả cho mức 0-4
-    if qtype == "TL":
-        for crit in data.get("rubric") or []:
-            text = str(crit.get("text", "")).strip()
-            if not text:
-                continue
-            raw = crit.get("points")
-            pts = None
-            if raw not in (None, ""):
-                try:
-                    pts = float(str(raw).replace(",", "."))
-                except ValueError:
-                    raise ValueError("Điểm tiêu chí phải là số")
-            levels = [str(x).strip() for x in (crit.get("levels") or [])][:5]
-            levels += [""] * (5 - len(levels))
-            rubric.append({"text": text, "points": pts, "levels": levels})
-    return dict(chapter_id=chapter_id, bloom=bloom, qtype=qtype, content=content,
-                options=json.dumps(options, ensure_ascii=False), answer=answer, solution=solution,
-                transcript=transcript, translation=translation, passage=passage, points=points, clo=clo, tags=tags, media=json.dumps(media, ensure_ascii=False),
-                status=status, rubric=json.dumps(rubric, ensure_ascii=False), word_limit=word_limit, task=task,
-                jlpt_level=jlpt_level, section=section)
 
 
 INSERT_Q = """INSERT INTO questions(code,chapter_id,bloom,qtype,content,options,answer,solution,transcript,translation,passage,passage_id,points,clo,tags,media,status,rubric,word_limit,task,jlpt_level,section)
@@ -916,7 +754,7 @@ def row_to_api(r):
     if "rubric" in r:
         r["rubric"] = json.loads(r["rubric"] or "[]")
     if "tags" in r:
-        r["tags"] = tags_list(r["tags"])
+        r["tags"] = validation.tags_list(r["tags"])
     if "media" in r:
         r["media"] = json.loads(r["media"] or "[]")
     r["passage_media"] = passage_media(r.get("passage_id"))
@@ -933,7 +771,7 @@ def passage_media(pid):
 
 def set_passage_media(pid, media):
     if pid:
-        db.q("UPDATE passages SET media=? WHERE id=?", (json.dumps(norm_media(media), ensure_ascii=False), int(pid)))
+        db.q("UPDATE passages SET media=? WHERE id=?", (json.dumps(validation.norm_media(media), ensure_ascii=False), int(pid)))
 
 
 def save_passage_media(question_id, body):
@@ -978,9 +816,9 @@ def merge_questions(keep, removes):
         raise ValueError("Câu giữ lại không tồn tại")
     if len(rows) != len(removes) + 1:
         raise ValueError("Có câu không tồn tại trong danh sách xóa")
-    key = dup_key(rows[keep]["content"], json.loads(rows[keep]["options"]))
+    key = validation.dup_key(rows[keep]["content"], json.loads(rows[keep]["options"]))
     for rid in removes:
-        if dup_key(rows[rid]["content"], json.loads(rows[rid]["options"])) != key:
+        if validation.dup_key(rows[rid]["content"], json.loads(rows[rid]["options"])) != key:
             raise ValueError(f"Câu {code_of(rid)} không trùng nội dung với câu {code_of(keep)}, không thể gộp")
     with closing(sqlite3.connect(runtime.DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -994,7 +832,7 @@ def merge_questions(keep, removes):
 def auto_merge_same_chapter():
     """Gộp mọi nhóm trùng nằm trong cùng một chương. Trùng khác chương không bị đụng tới."""
     removed = 0
-    for v in dup_index().values():
+    for v in validation.dup_index().values():
         by_chapter = {}
         for qid, chapter_id, _ in sorted(v):
             by_chapter.setdefault(chapter_id, []).append(qid)
@@ -1031,28 +869,10 @@ def code_of(qid):
 DUP_IGNORE = re.compile(r"[\s。、，．,.!?！？「」『』“”\"'()（）]+")
 
 
-def dup_key(content, options):
-    """Khóa so trùng: bỏ hoa/thường, khoảng trắng và dấu câu thông thường.
-    Giữ ký hiệu toán học và chữ Nhật, chữ Hán (1+1 và 1-1 không còn bị coi là trùng)."""
-    return DUP_IGNORE.sub("", (content + "".join(options)).lower())
 
 
-def dup_index():
-    """key -> [(id, chapter_id, nội dung)] cho toàn bộ ngân hàng."""
-    index = {}
-    for r in db.q("SELECT id, chapter_id, content, options FROM questions", fetch=True):
-        key = dup_key(r["content"], json.loads(r["options"]))
-        index.setdefault(key, []).append((r["id"], r["chapter_id"], r["content"]))
-    return index
 
 
-def check_duplicate(index, payload):
-    """Trả về (trùng cùng chương, trùng chương khác) dựa trên chỉ mục."""
-    key = dup_key(payload["content"], json.loads(payload["options"]))
-    hits = index.get(key, [])
-    same = [h for h in hits if h[1] == payload["chapter_id"]]
-    other = [h for h in hits if h[1] != payload["chapter_id"]]
-    return same, other, key
 
 
 # ---------------------------------------------------------------- lịch sử dùng câu
@@ -1271,7 +1091,7 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
         "SELECT id, code FROM chapters WHERE textbook_id=?", (textbook_id,), True)}
     added, updated, errors, skipped, warnings = 0, 0, [], [], []
     rows_out = []  # xem trước: trạng thái từng dòng
-    index = dup_index()
+    index = validation.dup_index()
     where = (lambda t, r: f"Bảng {t}, dòng {r}") if docx else (lambda t, r: f"Dòng {r}")
     for t_idx, table in enumerate(tables, 1):
         if not table:
@@ -1325,7 +1145,7 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                 muc = get("muc").strip()
                 if not muc.isdigit() or not 1 <= int(muc) <= 5:
                     raise ValueError(f"mức '{muc}' phải là số từ 1 đến 5")
-                payload = clean_question({
+                payload = validation.clean_question({
                     "chapter_id": chapter_by_code[code],
                     "bloom": int(muc),
                     "qtype": qtype,
@@ -1353,7 +1173,7 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                 if upd and not get("dang_bai"):  # cột Dạng bài trống khi cập nhật: giữ dạng bài đang có
                     old_task = db.q("SELECT task FROM questions WHERE id=?", (upd["id"],), True)[0]["task"]
                     payload["task"] = old_task or payload["task"]
-                same, other, key = check_duplicate(index, payload)
+                same, other, key = validation.check_duplicate(index, payload)
                 if upd:  # câu đang sửa không tính là trùng với chính nó
                     same = [h for h in same if h[0] != upd["id"]]
                     other = [h for h in other if h[0] != upd["id"]]
@@ -1361,7 +1181,7 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                 if payload["passage"] and not dry_run and not db.q(
                         "SELECT 1 FROM passages WHERE chapter_id=? AND content=?",
                         (payload["chapter_id"], payload["passage"]), True):  # đúng từng chữ thì dùng chung, không cảnh báo
-                    sim = similar_passage(payload["chapter_id"], payload["passage"])
+                    sim = validation.similar_passage(payload["chapter_id"], payload["passage"])
                     if sim:
                         warnings.append(f"{label}: đoạn văn gần giống đoạn {sim[0]} ({round(sim[1] * 100)}%); kiểm tra lại")
                 preview = {"where": label, "code": code, "qtype": qtype, "content": " ".join(stem)[:80]}  # xem trước: một dòng
@@ -2360,7 +2180,7 @@ def export_row(r):
     if qtype == "DS":  # DSD -> Đ S Đ (nhập lại được)
         answer = " ".join("Đ" if c == "D" else "S" for c in answer)
     return [r["code"], r["chapter_code"], "\n".join(lines), answer, str(r["bloom"]), r["passage"],
-            r["solution"], r["transcript"], r["translation"], r["clo"], ", ".join(tags_list(r["tags"])), str(r["word_limit"] or ""),
+            r["solution"], r["transcript"], r["translation"], r["clo"], ", ".join(validation.tags_list(r["tags"])), str(r["word_limit"] or ""),
             r["task"], r["jlpt_level"] or "", r["section"] or "", STATUSES.get(r["status"], "")]
 
 
@@ -2613,47 +2433,6 @@ def backup_loop():
 SIMILAR_THRESHOLD = 0.9
 
 
-def similar_pairs(threshold=SIMILAR_THRESHOLD):
-    """Các cặp câu cùng dạng có nội dung gần giống (không tính cặp trùng y hệt đã có mục riêng).
-    Ứng viên lấy từ chỉ mục 3-ký-tự (chỉ cặp chung nhiều cụm 3 ký tự mới được so chi tiết),
-    thay vì so mọi cặp; mỗi cụm quá phổ biến (> 300 câu) bị bỏ qua để tránh bùng nổ tổ hợp."""
-    from difflib import SequenceMatcher
-    from collections import defaultdict
-    rows = db.q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
-    keys = {r["id"]: dup_key(r["content"], json.loads(r["options"])) for r in rows}
-    by_id = {r["id"]: r for r in rows}
-    index = defaultdict(set)
-    for r in rows:
-        k = keys[r["id"]]
-        if len(k) < 3:
-            continue
-        for g in {k[i:i + 3] for i in range(len(k) - 2)}:
-            index[(r["qtype"], g)].add(r["id"])
-    shared = defaultdict(int)
-    for ids in index.values():
-        if 2 <= len(ids) <= 300:
-            ordered = sorted(ids)
-            for i, a in enumerate(ordered):
-                for b in ordered[i + 1:]:
-                    shared[(a, b)] += 1
-    pairs = []
-    for (ia, ib), n in shared.items():
-        a, b = by_id[ia], by_id[ib]
-        ka, kb = keys[ia], keys[ib]
-        if n < 3 or ka == kb or not ka or not kb:
-            continue
-        sm = SequenceMatcher(None, ka, kb, autojunk=False)
-        if sm.real_quick_ratio() < threshold or sm.quick_ratio() < threshold:
-            continue
-        ratio = sm.ratio()
-        if ratio >= threshold:
-            pairs.append((ratio, a, b))
-    pairs.sort(key=lambda t: -t[0])
-    return [{"ratio": round(r, 3),
-             "items": [{"id": a["id"], "code": a["code"], "chapter": a["chapter_label"],
-                        "content": a["content"][:160]},
-                       {"id": b["id"], "code": b["code"], "chapter": b["chapter_label"],
-                        "content": b["content"][:160]}]} for r, a, b in pairs]
 
 
 def bulk_update(ids, chapter_id=None, bloom=None, task=None):
@@ -2671,9 +2450,9 @@ def bulk_update(ids, chapter_id=None, bloom=None, task=None):
     if len(rows) != len(set(ids)):
         raise ValueError("Có câu không còn trong ngân hàng, hãy tải lại trang")
     if chapter_id is not None:
-        index, moving = dup_index(), set(ids)
+        index, moving = validation.dup_index(), set(ids)
         for r in rows:
-            key = dup_key(r["content"], json.loads(r["options"]))
+            key = validation.dup_key(r["content"], json.loads(r["options"]))
             clash = [h for h in index.get(key, []) if h[1] == int(chapter_id) and h[0] not in moving]
             if clash:
                 raise ValueError(f"Câu {code_of(r['id'])} sẽ trùng với câu {code_of(clash[0][0])} trong chương đích; không đổi câu nào")
@@ -2772,7 +2551,7 @@ def list_trash():
 
 def restore_from_trash(ids):
     """Khôi phục câu từ thùng rác. Câu nào không khôi phục được (ví dụ trùng nội dung) thì giữ nguyên trong thùng rác."""
-    index = dup_index()
+    index = validation.dup_index()
     restored, errors = 0, []
     for tid in ids:
         rows = db.q("SELECT id, item FROM trash WHERE id=?", (int(tid),), fetch=True)
@@ -2807,8 +2586,8 @@ def restore_item(item, index, allow_dup=False):
                 f.write(base64.b64decode(b64))
     if str(item.get("task") or "").lower() not in task_map():  # dạng bài riêng chưa có ở máy này: để app tự nhận dạng
         item["task"] = ""
-    payload = clean_question(dict(item, chapter_id=chapter_id))
-    same, _, key = check_duplicate(index, payload)
+    payload = validation.clean_question(dict(item, chapter_id=chapter_id))
+    same, _, key = validation.check_duplicate(index, payload)
     if same and not allow_dup:
         raise ValueError(f"trùng câu {code_of(same[0][0])} trong cùng chương (bỏ qua)")
     new_id = insert_q(payload, keep_code=str(item.get("code") or "").strip() or None)
@@ -2847,21 +2626,6 @@ class UpdateError(Exception):
     """Lỗi khi kiểm tra hoặc tải bản cập nhật từ GitHub (trả về HTTP 502)."""
 
 
-def similar_passage(chapter_id, text, threshold=SIMILAR_THRESHOLD):
-    """Đoạn văn khác trong chương có nội dung gần giống nhất (>= threshold). Trả về (mã đoạn, tỷ lệ) hoặc None."""
-    ka = dup_key(text, [])
-    best = None
-    for r in db.q("SELECT code, content FROM passages WHERE chapter_id=?", (int(chapter_id),), True):
-        kb = dup_key(r["content"], [])
-        if not ka or not kb:
-            continue
-        sm = SequenceMatcher(None, ka, kb, autojunk=False)
-        if sm.real_quick_ratio() < threshold or sm.quick_ratio() < threshold:
-            continue
-        ratio = sm.ratio()
-        if ratio >= threshold and (best is None or ratio > best[1]):
-            best = (r["code"], ratio)
-    return best
 
 
 def check_passage(chapter_id, text, confirmed=False):
@@ -2871,43 +2635,14 @@ def check_passage(chapter_id, text, confirmed=False):
         return
     if db.q("SELECT 1 FROM passages WHERE chapter_id=? AND content=?", (int(chapter_id), text), True):
         return  # trùng đúng từng chữ: dùng chung đoạn đó, không cần hỏi
-    sim = similar_passage(chapter_id, text)
+    sim = validation.similar_passage(chapter_id, text)
     if sim:
         raise NeedConfirm(f"Đoạn văn này gần giống đoạn {sim[0]} ({round(sim[1] * 100)}%) trong cùng chương. "
                           f"Nếu là cùng một đoạn, hãy chọn đoạn đó ở danh sách; nếu vẫn muốn tạo đoạn mới, xác nhận lại.")
 
 
-def _parse_scope(raw):
-    """Đọc JSON phạm vi kiến thức của chương về cấu trúc chuẩn."""
-    base = {"jlpt_level": "", "grammar_points": [], "vocab_whitelist": [],
-            "kanji_list": [], "forbidden_patterns": [], "notes": ""}
-    if not raw:
-        return base
-    try:
-        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
-    except (ValueError, TypeError):
-        return base
-    if not isinstance(data, dict):
-        return base
-    out = dict(base)
-    out["jlpt_level"] = str(data.get("jlpt_level") or "").strip().upper()
-    for k in ("grammar_points", "vocab_whitelist", "kanji_list", "forbidden_patterns"):
-        val = data.get(k) or []
-        if isinstance(val, str):
-            val = [x.strip() for x in re.split(r"[\n,;，、]+", val) if x.strip()]
-        out[k] = [str(x).strip() for x in val if str(x).strip()]
-    out["notes"] = str(data.get("notes") or "").strip()
-    return out
 
 
-def _clean_scope(data):
-    """Chuẩn hóa scope từ request thành chuỗi JSON lưu DB."""
-    if not isinstance(data, dict):
-        raise ValueError("Phạm vi chương phải là đối tượng JSON")
-    parsed = _parse_scope(data)
-    if parsed["jlpt_level"] and parsed["jlpt_level"] not in ("N5", "N4", "N3", "N2", "N1"):
-        raise ValueError("jlpt_level phải là N5, N4, N3, N2 hoặc N1")
-    return json.dumps(parsed, ensure_ascii=False)
 
 
 _COMMON_NAME_KANJI = set("田中山田木村佐藤鈴木小川高橋渡部伊藤")
@@ -2919,25 +2654,6 @@ def _extract_unannotated_kanji(text):
     return set(re.findall(r"[\u4e00-\u9faf\u3400-\u4dbf]", stripped))
 
 
-def _cumulative_scope(chapter_id):
-    """Gom Kanji và từ vựng lũy tiến từ đầu giáo trình đến chương hiện tại (theo thứ tự code)."""
-    row = db.q("SELECT textbook_id, code FROM chapters WHERE id=?", (int(chapter_id),), fetch=True)
-    if not row:
-        return {"kanji_list": [], "vocab_whitelist": []}
-    tb_id, cur_code = row[0]["textbook_id"], row[0]["code"]
-    prevs = db.q("SELECT code, scope FROM chapters WHERE textbook_id=? AND code<=? ORDER BY code",
-              (tb_id, cur_code), fetch=True)
-    kanjis, vocabs, seen_k, seen_v = [], [], set(), set()
-    for r in prevs:
-        sc = _parse_scope(r.get("scope"))
-        for item in sc.get("kanji_list") or []:
-            for ch in re.findall(r"[\u4e00-\u9faf\u3400-\u4dbf]", item):
-                if ch not in seen_k:
-                    seen_k.add(ch); kanjis.append(ch)
-        for v in sc.get("vocab_whitelist") or []:
-            if v not in seen_v:
-                seen_v.add(v); vocabs.append(v)
-    return {"kanji_list": kanjis, "vocab_whitelist": vocabs}
 
 
 def get_chapter_context(chapter_id, sample_limit=5):
@@ -2949,8 +2665,8 @@ def get_chapter_context(chapter_id, sample_limit=5):
     if not rows:
         raise ValueError(f"Không tìm thấy chương id={chapter_id}")
     ch = rows[0]
-    ch["scope"] = _parse_scope(ch.get("scope"))
-    cum = _cumulative_scope(chapter_id)
+    ch["scope"] = validation._parse_scope(ch.get("scope"))
+    cum = validation._cumulative_scope(chapter_id)
     limit = min(max(int(sample_limit or 5), 0), 20)
     samples = []
     if limit > 0:
@@ -2975,136 +2691,8 @@ _AMBIGUOUS_PRONOUNS = ("筆者", "話し手", "その人", "この人", "あの�
 _N5_OVERLEVEL_HINTS = ("いらっしゃる", "おっしゃる", "まいる", "いたす", "ざるをえない", "ことになっている")
 
 
-def validate_question_rules(item, scope=None, cumulative=None):
-    """Kiểm định quy chuẩn JLPT (GEMINI.md) + định dạng kỹ thuật + Kanji lũy tiến.
-    violations: lỗi nghiêm trọng (AI cần sửa ngay trước khi lưu); warnings: cảnh báo cần lưu ý."""
-    violations, warnings = [], []
-    qtype = str(item.get("qtype") or "TN").upper()
-    content = str(item.get("content") or "")
-    passage = str(item.get("passage") or "")
-    raw_opts = item.get("options") or []
-    if isinstance(raw_opts, str):
-        try:
-            raw_opts = json.loads(raw_opts) or []
-        except ValueError:
-            raw_opts = []
-    opts = [str(o).strip() for o in raw_opts]
-    full_text = "\n".join([passage, content] + opts)
-
-    for term in _FORBIDDEN_LINGUISTIC_TERMS:
-        if term in full_text:
-            violations.append(f"Vi phạm GEMINI.md: chứa thuật ngữ/dạng hỏi ngôn ngữ học cấm '{term}'.")
-
-    jlpt = (scope or {}).get("jlpt_level", "")
-    for pron in _AMBIGUOUS_PRONOUNS:
-        if pron in full_text:
-            msg = f"Cảnh báo GEMINI.md: tránh đại từ mơ hồ '{pron}', nên dùng tên riêng (田中さん, 山田さん...)."
-            (violations if jlpt == "N5" else warnings).append(msg)
-    if re.search(r"(?<![私公])私(?![立学])", full_text):
-        warnings.append("Lưu ý GEMINI.md: cân nhắc thay '私' bằng tên riêng cụ thể (田中さん, 山田さん...) để tránh mơ hồ.")
-
-    if jlpt == "N5":
-        for pat in _N5_OVERLEVEL_HINTS:
-            if pat in full_text:
-                warnings.append(f"Cảnh báo vượt chuẩn N5: phát hiện biểu thức '{pat}'.")
-
-    for forb in (scope or {}).get("forbidden_patterns") or []:
-        if forb and forb in full_text:
-            violations.append(f"Vượt phạm vi chương: chứa mẫu/từ chưa học '{forb}'.")
-
-    cum_kanji = set((cumulative or {}).get("kanji_list") or [])
-    if cum_kanji:
-        used_k = _extract_unannotated_kanji(full_text) - cum_kanji - _COMMON_NAME_KANJI
-        if used_k:
-            sample_k = "".join(sorted(used_k)[:10])
-            warnings.append(f"Kanji vượt bài chưa gắn furigana: '{sample_k}' chưa có trong danh sách Kanji đến chương này.")
-
-    # Kiểm tra cân đối ngoặc furigana {漢|かな}
-    if content.count("{") != content.count("}") or re.search(r"\{\s*\|", content) or re.search(r"\|\s*\}", content):
-        violations.append("Lỗi cú pháp furigana {漢字|かな}: dấu ngoặc không cân đối hoặc rỗng.")
-
-    # Kiểm tra ô trống câu Điền từ (DT)
-    if qtype == "DT":
-        if "____" in content or "＿＿" in content:
-            violations.append("Lỗi định dạng DT: ô trống phải dùng đúng 3 gạch dưới ASCII '___'.")
-        elif content.count("___") != 1:
-            warnings.append("Lưu ý định dạng DT: nên có duy nhất 1 ô trống '___' trong câu hỏi.")
-
-    # Kiểm tra phương án Trắc nghiệm (TN)
-    if qtype == "TN" and opts:
-        non_empty = [o for o in opts if o]
-        if len(non_empty) != len(opts):
-            violations.append("Lỗi phương án TN: có phương án bị để trống.")
-        elif len(set(non_empty)) != len(non_empty):
-            violations.append("Lỗi phương án TN: có phương án bị trùng nhau.")
-
-    return {"violations": violations, "warnings": warnings}
 
 
-def check_candidates(items, threshold=SIMILAR_THRESHOLD, limit=3):
-    """Kiểm trùng hàng loạt trước khi tạo câu: mỗi câu dự định (chapter_id, qtype, content, options) được đối chiếu với
-    ngân hàng (trùng y hệt theo dup_key; gần giống >= threshold, cùng dạng) và với các câu khác trong cùng lô.
-    Dùng chỉ mục 3-ký-tự như similar_pairs nên một lô vài chục câu chỉ mất một lần quét ngân hàng."""
-    from difflib import SequenceMatcher
-    from collections import defaultdict
-    rows = db.q(QUESTION_SQL + " ORDER BY qs.id", fetch=True)
-    keys = {r["id"]: dup_key(r["content"], json.loads(r["options"])) for r in rows}
-    by_key = defaultdict(list)
-    grams = defaultdict(set)
-    for r in rows:
-        k = keys[r["id"]]
-        by_key[k].append(r)
-        for g in {k[i:i + 3] for i in range(len(k) - 2)}:
-            grams[(r["qtype"], g)].add(r["id"])
-    by_id = {r["id"]: r for r in rows}
-    cands = []
-    for it in items:
-        opts = [str(o).strip() for o in (it.get("options") or []) if str(o).strip()]
-        cands.append({"chapter_id": int(it.get("chapter_id") or 0), "qtype": str(it.get("qtype") or "TN").upper(),
-                      "content": str(it.get("content") or ""), "key": dup_key(str(it.get("content") or ""), opts)})
-
-    def ratio_of(a, b):
-        sm = SequenceMatcher(None, a, b, autojunk=False)
-        if sm.real_quick_ratio() < threshold or sm.quick_ratio() < threshold:
-            return 0.0
-        return sm.ratio()
-
-    out = []
-    for i, c in enumerate(cands):
-        k = c["key"]
-        exact = [{"code": r["code"], "chapter": r["chapter_label"], "same_chapter": r["chapter_id"] == c["chapter_id"]}
-                 for r in by_key.get(k, [])]
-        shared = defaultdict(int)
-        for g in {k[j:j + 3] for j in range(len(k) - 2)}:
-            ids = grams.get((c["qtype"], g), ())
-            if len(ids) <= 300:
-                for rid in ids:
-                    shared[rid] += 1
-        similar = []
-        for rid, n in shared.items():
-            if n < 3 or keys[rid] == k or not keys[rid]:
-                continue
-            ratio = ratio_of(k, keys[rid])
-            if ratio >= threshold:
-                r = by_id[rid]
-                similar.append({"code": r["code"], "ratio": round(ratio, 3), "chapter": r["chapter_label"],
-                                "content": (r["content"] or "")[:120]})
-        similar.sort(key=lambda x: -x["ratio"])
-        in_batch = [{"index": j, "ratio": 1.0 if cands[j]["key"] == k else round(ratio_of(k, cands[j]["key"]), 3)}
-                    for j in range(len(cands)) if j != i and cands[j]["qtype"] == c["qtype"] and k and cands[j]["key"]
-                    and (cands[j]["key"] == k or ratio_of(k, cands[j]["key"]) >= threshold)]
-        same_ch = any(e["same_chapter"] for e in exact)
-        status = "trùng" if same_ch else ("trùng chương khác" if exact else ("gần giống" if similar or in_batch else "mới"))
-        ch_scope, cum_scope = None, None
-        if c["chapter_id"]:
-            srow = db.q("SELECT scope FROM chapters WHERE id=?", (c["chapter_id"],), fetch=True)
-            if srow:
-                ch_scope = _parse_scope(srow[0].get("scope"))
-                cum_scope = _cumulative_scope(c["chapter_id"])
-        lint = validate_question_rules(items[i], ch_scope, cum_scope)
-        out.append({"index": i, "status": status, "exact": exact[:limit], "similar": similar[:limit],
-                    "in_batch": in_batch[:limit], "violations": lint["violations"], "warnings": lint["warnings"]})
-    return out
 
 
 # ---------------------------------------------------------------- QR Web Exam & Anti-cheat
@@ -3152,17 +2740,8 @@ def qr_penalty_pct(violation_count):
     return 100
 
 
-def _norm_dt(val):
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(val or "")).strip()).lower()
 
 
-def _norm_ds(val):
-    s = unicodedata.normalize("NFKC", str(val or "")).strip().upper()
-    if s in ("Đ", "D", "TRUE", "T", "1"):
-        return "Đ"
-    if s in ("S", "FALSE", "F", "0"):
-        return "S"
-    return s
 
 
 def qr_build_student_exam(sections_json, shuffle=True, seed=None):
@@ -3227,12 +2806,12 @@ def qr_grade_attempt(questions, answers):
             is_ok = bool(ans_given) and str(ans_given).strip().upper() == str(correct_ans).strip().upper()
         elif qtype == "DS":
             n_sub = max(1, len(it.get("options") or []))
-            g_str = "".join(_norm_ds(ch) for ch in str(ans_given or ""))
-            c_str = "".join(_norm_ds(ch) for ch in str(correct_ans or ""))
+            g_str = "".join(validation._norm_ds(ch) for ch in str(ans_given or ""))
+            c_str = "".join(validation._norm_ds(ch) for ch in str(correct_ans or ""))
             is_ok = len(g_str) == n_sub and g_str == c_str
         elif qtype == "DT":
-            accepted = [_norm_dt(x) for x in re.split(r"\s*[|/]\s*", str(correct_ans)) if x.strip()]
-            is_ok = bool(ans_given) and _norm_dt(ans_given) in accepted
+            accepted = [validation._norm_dt(x) for x in re.split(r"\s*[|/]\s*", str(correct_ans)) if x.strip()]
+            is_ok = bool(ans_given) and validation._norm_dt(ans_given) in accepted
         if qtype != "TL":
             max_s += pts
             if is_ok:
@@ -4381,7 +3960,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/tags":  # thẻ đang dùng và số câu của từng thẻ
             count = {}
             for r in db.q("SELECT tags FROM questions WHERE tags <> ''", fetch=True):
-                for t in tags_list(r["tags"]):
+                for t in validation.tags_list(r["tags"]):
                     count[t] = count.get(t, 0) + 1
             return self._json(200, [{"tag": t, "count": n} for t, n in sorted(count.items(), key=lambda x: x[0].lower())])
         if p == "/api/trash":
@@ -4393,10 +3972,10 @@ class Handler(BaseHTTPRequestHandler):
             lim = int(arg("limit") or 5)
             return self._json(200, get_chapter_context(int(mc_ctx.group(1)), lim))
         if p == "/api/similar":  # cặp câu gần giống (>= 90%), để rà soát
-            return self._json(200, similar_pairs())
+            return self._json(200, validation.similar_pairs())
         if p == "/api/duplicates":  # các nhóm câu có nội dung giống nhau (để rà soát)
             groups = []
-            for v in dup_index().values():
+            for v in validation.dup_index().values():
                 if len(v) < 2:
                     continue
                 items = db.q(QUESTION_SQL + " WHERE qs.id IN (%s) ORDER BY qs.id" % ",".join("?" * len(v)),
@@ -4513,18 +4092,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, qr_record_session_stats(int(qr_stat.group(1))))
         if p == "/api/questions":
             body = self._json_body()
-            payload = clean_question(body)
+            payload = validation.clean_question(body)
             check_passage(payload["chapter_id"], payload.get("passage"), bool(body.get("confirm_passage")))
-            same, other, _ = check_duplicate(dup_index(), payload)
+            same, other, _ = validation.check_duplicate(validation.dup_index(), payload)
             if same:  # đã có câu y hệt trong cùng chương: không lưu, báo người dùng
                 raise ValueError(f"Câu này đã có trong cùng chương ({code_of(same[0][0])}). Hãy sửa nội dung nếu muốn lưu thêm.")
             new_id = insert_q(payload)
             save_passage_media(new_id, body)
             warnings = [f"Trùng nội dung với câu {code_of(h[0])} ở chương khác" for h in other[:3]]
             srow = db.q("SELECT scope FROM chapters WHERE id=?", (payload["chapter_id"],), fetch=True)
-            ch_scope = _parse_scope(srow[0].get("scope")) if srow else None
-            cum_scope = _cumulative_scope(payload["chapter_id"]) if srow else None
-            lint = validate_question_rules(payload, ch_scope, cum_scope)
+            ch_scope = validation._parse_scope(srow[0].get("scope")) if srow else None
+            cum_scope = validation._cumulative_scope(payload["chapter_id"]) if srow else None
+            lint = validation.validate_question_rules(payload, ch_scope, cum_scope)
             warnings.extend(lint["violations"] + lint["warnings"])
             return self._json(201, {"ok": True, "id": new_id, "code": code_of(new_id), "warnings": warnings})
         if p == "/api/chapters/import":  # nhập hàng loạt chương từ CSV/xlsx (cột Mã, Tên chương)
@@ -4547,7 +4126,7 @@ class Handler(BaseHTTPRequestHandler):
                 if code not in chs:
                     missing.append(code)
                     continue
-                scope_json = _clean_scope(it)
+                scope_json = validation._clean_scope(it)
                 if not dry:
                     db.q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, chs[code]))
                 updated.append(code)
@@ -4561,7 +4140,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Thiếu danh sách items")
             if len(items) > 100:
                 raise ValueError("Tối đa 100 câu mỗi lần kiểm")
-            return self._json(200, {"results": check_candidates(items)})
+            return self._json(200, {"results": validation.check_candidates(items)})
         if p == "/api/import-text":  # CSV hoặc dữ liệu dán từ Excel
             textbook_id = int(parse_qs(u.query).get("textbook_id", [""])[0] or 0)
             if not textbook_id:
@@ -4630,7 +4209,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(items, list):
                 raise ValueError("File sao lưu không đúng định dạng")
             added, errors = 0, []
-            index = dup_index()
+            index = validation.dup_index()
             allow_dup = bool(data.get("allow_dup")) if isinstance(data, dict) else False
             for c in (data.get("configs") or []) if isinstance(data, dict) else []:  # cấu trúc đề đã lưu
                 if str(c.get("name", "")).strip() and isinstance(c.get("config"), dict):
@@ -4744,7 +4323,7 @@ class Handler(BaseHTTPRequestHandler):
             if not db.q("SELECT 1 FROM chapters WHERE id=?", (rid,), fetch=True):
                 return self._json(404, {"error": "Chương không tồn tại"})
             b = self._json_body()
-            scope_json = _clean_scope(b.get("scope") if "scope" in b else b)
+            scope_json = validation._clean_scope(b.get("scope") if "scope" in b else b)
             db.q("UPDATE chapters SET scope=? WHERE id=?", (scope_json, rid))
             return self._json(200, {"ok": True, "scope": json.loads(scope_json)})
         rn = re.fullmatch(r"/api/(courses|textbooks|chapters)/(\d+)", path)
@@ -4791,10 +4370,10 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             return self._json(404, {"error": "không tìm thấy"})
         body = self._json_body()
-        payload = clean_question(body)
+        payload = validation.clean_question(body)
         check_passage(payload["chapter_id"], payload["passage"], bool(body.get("confirm_passage")))
         payload["id"] = int(m.group(1))
-        same, _, _ = check_duplicate(dup_index(), payload)
+        same, _, _ = validation.check_duplicate(validation.dup_index(), payload)
         same = [h for h in same if h[0] != payload["id"]]  # không tính chính câu đang sửa
         if same:
             raise ValueError(f"Câu này đã có trong cùng chương ({code_of(same[0][0])}). Hãy sửa nội dung nếu muốn lưu thêm.")

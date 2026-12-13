@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 
 import app  # noqa: E402
+import validation  # noqa: E402
 import db  # noqa: E402
 import runtime  # noqa: E402
 import check_db_sync  # noqa: E402
@@ -25,13 +26,13 @@ def captured(monkeypatch):
         return []
     monkeypatch.setattr(db, "q", fake_q)
     payloads = []
-    real_clean = app.clean_question
+    real_clean = validation.clean_question
 
     def spy(data):
         out = real_clean(data)
         payloads.append(out)
         return out
-    monkeypatch.setattr(app, "clean_question", spy)
+    monkeypatch.setattr(validation, "clean_question", spy)
     return payloads
 
 
