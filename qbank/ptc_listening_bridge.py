@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 _QBANK_DIR = Path(__file__).resolve().parent
-_TEXTTS_TOOLS_DIR = Path(r"d:\AI\ttts\textts\ai_tools")
+_TEXTTS_TOOLS_DIR = Path(os.environ.get("TEXTTS_TOOLS_DIR") or r"d:\AI\ttts\textts\ai_tools")
 
 for _p in (str(_QBANK_DIR), str(_TEXTTS_TOOLS_DIR)):
     if _p not in sys.path:
