@@ -14,6 +14,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from ptc_client import QBankClient  # noqa: E402
+from chapter_code import normalize_chapter_code  # noqa: E402
 
 
 def extract_pdf_pages(
@@ -49,7 +50,7 @@ def ingest_chapter_scopes(
     normalized: list[dict[str, Any]] = []
     for it in items:
         entry = {
-            "chapter_code": str(it.get("chapter_code") or it.get("code") or "").strip(),
+            "chapter_code": normalize_chapter_code(it),
             "jlpt_level": str(it.get("jlpt_level") or "").strip(),
             "grammar_points": list(it.get("grammar_points") or []),
             "vocab_whitelist": list(it.get("vocab_whitelist") or []),
