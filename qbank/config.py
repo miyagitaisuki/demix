@@ -41,6 +41,8 @@ def is_match(it):
 
 LABEL_TAG = "ghinhan"
 
+DEFAULT_COURSE = "Chưa phân loại"  # R3a: khoá học mặc định (chuyển từ app.py)
+
 LABEL_HINT = "Nhìn hình và ghi tên đúng cho vị trí được đánh số."
 
 def is_label(it):

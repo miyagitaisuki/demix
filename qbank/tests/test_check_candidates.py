@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import stats  # noqa: E402
 import db  # noqa: E402
 import runtime  # noqa: E402
 
@@ -17,7 +18,7 @@ LONG = "ふくやで　おんなの　ひとと　てんいんが　はなして
 def bank(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "DB_PATH", str(tmp_path / "data" / "qbank.db"))
     monkeypatch.setattr(runtime, "TPL_DIR", str(tmp_path / "tpl"))
-    monkeypatch.setattr(app, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
+    monkeypatch.setattr(stats, "BACKUP_DIR", str(tmp_path / "data" / "backup"))
     os.makedirs(tmp_path / "data")
     app.init_storage()
     c1 = app.ensure_chapter(["Nghe N5"], "N5 Nghe", "MD51", "Mondai 1")
