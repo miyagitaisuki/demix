@@ -155,9 +155,9 @@ def clean_question(data):
     if qtype == "TN":
         if len(options) < 2:
             raise ValueError("Trắc nghiệm cần ít nhất 2 phương án")
-        limit = MATCH_MAX_OPTIONS if MATCH_TAG in tags_norm.lower() else 8
+        limit = MATCH_MAX_OPTIONS if MATCH_TAG in tags_norm.lower() else 4  # R3c: A–D (nối tiêu đề giữ 12, chấm tay)
         if len(options) > limit:
-            raise ValueError(f"Trắc nghiệm tối đa {limit} phương án")
+            raise ValueError(f"Trắc nghiệm tối đa {limit} phương án (A–D, riêng nối tiêu đề {MATCH_MAX_OPTIONS})")
         if answer not in LETTERS[:len(options)]:
             raise ValueError("Đáp án không hợp lệ")
     elif qtype == "DS":

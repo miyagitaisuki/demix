@@ -433,7 +433,7 @@ async function loadExport() {
 function parseManual() {
   const keys = {};
   for (const ln of $("#manualKeys").value.split(/\n/)) {
-    const m = ln.match(/^\s*([\w-]+)\s*[:：\t ]\s*([A-Ha-h.\- ]+)\s*$/);
+    const m = ln.match(/^\s*([\w-]+)\s*[:：\t ]\s*([A-Da-d.\- ]+)\s*$/);
     if (m) keys[m[1]] = m[2].replace(/\s+/g, "").toUpperCase();
   }
   return keys;
@@ -447,11 +447,11 @@ async function specChanged() {
   MANUAL = null; LAYOUT = null;
   if (!codes.length) { $("#manualInfo").textContent = "Chưa có dòng đáp án hợp lệ."; return; }
   const tn = Math.max(...codes.map(c => keys[c].length));
-  const opts = Math.max(4, ...codes.flatMap(c => [...keys[c]].filter(a => /[A-H]/.test(a)).map(a => "ABCDEFGH".indexOf(a) + 1)));
+  const opts = Math.max(4, ...codes.flatMap(c => [...keys[c]].filter(a => /[A-D]/.test(a)).map(a => "ABCD".indexOf(a) + 1)));
   const made = Math.min(4, Math.max(3, ...codes.map(c => c.replace(/\D/g, "").length)));
   try {
     LAYOUT = await api(`/api/omr/layout?tn=${tn}&opts=${opts}&made=${made}&sbd=${+$("#sbdDigits").value}`);
-    MANUAL = Object.fromEntries(codes.map(c => [c, [...keys[c]].map((a, i) => ({ n: i + 1, a })).filter(x => /[A-H]/.test(x.a))
+    MANUAL = Object.fromEntries(codes.map(c => [c, [...keys[c]].map((a, i) => ({ n: i + 1, a })).filter(x => /[A-D]/.test(x.a))
       .map(x => ({ n: x.n, qtype: "TN", answer: x.a, nopt: opts, qcode: "" }))]));
     $("#manualInfo").innerHTML = `${codes.length} mã đề, phiếu ${tn} câu ${opts} phương án.`;
     regradeAll();
@@ -520,7 +520,7 @@ function answersText(sh) {
 }
 function parseAnswersText(t) {
   const out = {};
-  for (const m of t.matchAll(/(\d+)\s*(\[[ĐDS?\s]*\]|[A-H_*\-?]?)/gi)) {
+  for (const m of t.matchAll(/(\d+)\s*(\[[ĐDS?\s]*\]|[A-D_*\-?]?)/gi)) {
     let v = m[2] || "";
     if (v.startsWith("[")) v = v.slice(1, -1).replace(/\s/g, "").toUpperCase().replace(/Đ/g, "D");
     else v = v.toUpperCase().replace(/[_\-?]/g, "");

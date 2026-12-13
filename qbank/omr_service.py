@@ -84,6 +84,8 @@ def omr_grade_sheet(key, answers):
     detail = []
     for it in key:
         got = answers.get(str(it["n"]), "")
+        if it["qtype"] == "TN" and got not in ("", "*") and got not in omr.LETTERS:
+            raise ValueError(f"Câu {it['n']}: đáp án '{got}' ngoài A–D — phiếu v1 (A–H) không chấm trên luồng v2")
         pts = float(it["points"]) if it.get("points") is not None else 1.0
         if it["qtype"] == "TN":
             frac = 1.0 if got == it["answer"] else 0.0
