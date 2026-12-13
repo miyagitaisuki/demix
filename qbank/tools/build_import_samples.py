@@ -19,7 +19,15 @@ def main():
         f.write(app.make_import_template())
     with open(os.path.join(OUT, "mau_nhap_cau_hoi.csv"), "wb") as f:
         f.write(app.make_import_template_csv())
-    print("Đã ghi mau_nhap/mau_nhap_cau_hoi.docx và mau_nhap_cau_hoi.csv")
+    written = ["mau_nhap_cau_hoi.docx", "mau_nhap_cau_hoi.csv"]
+    # R2: 3 mẫu Word theo trục mới (moji_goi / bunpou_dokkai / choukai)
+    from jlpt_axis import PARTS
+    for part in PARTS:
+        name = f"mau_nhap_{part}.docx"
+        with open(os.path.join(OUT, name), "wb") as f:
+            f.write(app.make_part_import_template(part))
+        written.append(name)
+    print("Đã ghi: " + ", ".join(written))
 
 
 if __name__ == "__main__":

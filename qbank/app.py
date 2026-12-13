@@ -1458,7 +1458,7 @@ IMPORT_COLUMNS = {
     "jlpt": ["jlpt", "jlpt level", "trình độ jlpt", "trinh do jlpt", "cấp độ jlpt", "cap do jlpt"],
     "section": ["phần thi", "phan thi", "section", "kỹ năng thi", "ky nang thi"],
 }
-IMPORT_REQUIRED = ("ma", "noi_dung", "dap_an", "loai", "muc")
+IMPORT_REQUIRED = ("ma", "noi_dung", "dap_an", "muc")  # R2: đã bỏ cột Loại, mọi câu là trắc nghiệm A–D
 
 
 def _norm_header(s):
@@ -1635,8 +1635,14 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
             continue
         cols, missing = map_import_header(table[0])
         if missing:
-            names = {"ma": "Mã chương", "noi_dung": "Nội dung", "dap_an": "Đáp án", "loai": "Loại", "muc": "Mức"}
+            names = {"ma": "Mã chương", "noi_dung": "Nội dung", "dap_an": "Đáp án", "muc": "Mức"}
             errors.append(f"{'Bảng ' + str(t_idx) if docx else 'Dữ liệu'}: thiếu cột {', '.join(names[k] for k in missing)} (dòng tiêu đề)")
+            continue
+        # R2: mọi câu đều trắc nghiệm A–D. File không có cột Loại phải chỉ rõ trục mới,
+        # tránh đoán mò; file cũ còn cột Loại mà chứa DS/DT/TL thì báo lỗi chứ không tự đổi.
+        if "loai" not in cols and "jlpt" not in cols and "section" not in cols:
+            errors.append(f"{'Bảng ' + str(t_idx) if docx else 'Dữ liệu'}: thiếu cột Loại (mẫu cũ) "
+                          f"hoặc cột JLPT/Phần thi (mẫu mới 100% trắc nghiệm A–D)")
             continue
         for r_idx, row in enumerate(table[1:], 2):
             cells = [c.strip() for c in row]
@@ -1653,8 +1659,12 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                         solution = "\n".join(lines[i:]).split(":", 1)[1].strip()
                         lines = lines[:i]
                         break
-                qtype = (get("loai") or "TN").upper()
-                qtype = {"ĐS": "DS", "ĐT": "DT"}.get(qtype, qtype)
+                legacy_type = (get("loai") or "").strip().upper()
+                legacy_type = {"ĐS": "DS", "ĐT": "DT"}.get(legacy_type, legacy_type)
+                if legacy_type not in ("", "TN"):
+                    raise ValueError(f"cột Loại = {legacy_type} không còn được hỗ trợ: mọi câu phải là trắc nghiệm "
+                                     f"A–D. Chuyển câu này sang mẫu mới (không tự đổi loại giúp)")
+                qtype = "TN"
                 stem, options = [], []
                 if qtype in ("TN", "DS"):
                     for ln in lines:
@@ -2562,41 +2572,23 @@ def make_official_templates():
     d.save(os.path.join(TPL_DIR, "dap_an_chuan.docx"))
 
 
-IMPORT_HEADERS = ["Mã chương", "Nội dung", "Đáp án", "Loại", "Mức", "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài", "JLPT", "Phần thi"]
+IMPORT_HEADERS = ["Mã chương", "Nội dung", "Đáp án", "Mức", "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài", "JLPT", "Phần thi"]
 IMPORT_EXAMPLES = [
-    ("B01", "{試験|しけん}の{結果|けっか}が悪かった。\nA. おけばよかった\nB. おくべきだ", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-chon", "N5", "goi"),
-    ("B01", "「インターンシップを通して」と同じ意味はどれですか。\nA. 間に\nB. おかげで", "B", "TN", "2", "私は先月、インターンシップに参加しました。", "", "", "", "CLO1", "", "", "doc-noidung", "N5", "dokkai"),
-    ("B01", "Câu đúng/sai:\na) 私は学生です。\nb) 本を読むです。", "ĐS", "DS", "2", "", "", "", "", "CLO1", "", "", "np-dungsai", "N5", "goi"),
-    ("B01", "Thư viện được xây dựng năm 1990.", "A", "TN", "2", "Thư viện trường được xây dựng năm 1990 và mở rộng năm 2015.", "", "", "", "CLO2", "tfng", "", "doc-tfng", "N5", "dokkai"),
-    ("B01", "Đoạn 1\nA. Lợi ích của thư viện\nB. Lịch sử xây dựng\nC. Cách mượn sách", "A", "TN", "2", "Đoạn 1: Nhiều sinh viên chọn học ở thư viện vì yên tĩnh.\nĐoạn 2: Thư viện có nhiều sách mới.", "", "", "", "CLO2", "noitieude", "", "doc-tieude", "N5", "dokkai"),
-    ("B02", "Vị trí 1 trên sơ đồ tim", "động mạch chủ", "DT", "1", "", "", "", "", "CLO1", "ghinhan", "", "doc-ghinhan", "N5", "dokkai"),
-    ("B02", "Thư viện có ___ tầng.", "ba|3", "DT", "1", "", "", "", "", "CLO1", "", "2", "doc-dien", "N5", "dokkai"),
-    ("B02", "女{おんな}の人{ひと}は これから どこへ 行{い}きますか。\nA. 1かい\nB. 2かい\nC. 3かい\nD. 4かい", "B", "TN", "1", "", "くつうりば = quầy giày dép", "[3] デパートで 女{おんな}の人{ひと}と 店員{てんいん}が はなしています。\n[1] すみません、くつうりばは どこですか。\n[2] 2階{かい}に なりました。", "[3] Ở cửa hàng, người phụ nữ và nhân viên đang nói chuyện.\n[1] Xin lỗi, quầy giày ở đâu?\n[2] Đã chuyển xuống tầng 2.", "CLO1", "", "", "nghe-kadai", "N5", "choukai"),
-    ("B02", "A: どこへ行きますか。\nB: 駅へ行きます。\n\nこの会話の続きを書いてください。", "", "TL", "3", "", "会話の内容と文法の正確さ", "", "", "CLO3", "", "", "viet-traloi", "N5", "dokkai"),
-    ("B03", "「図書館」の読み方はどれですか。\nA. としょうかん\nB. としょかん", "B", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-doc", "N4", "moji"),
-    ("B03", "「学校」を漢字で書くと？\nA. 学校\nB. 学交", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-viet", "N4", "moji"),
-    ("B03", "雨が降ったので、ピクニックは___ことになった。\nA. 中止する\nB. 歓迎する", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-ngucanh", "N4", ""),
-    ("B03", "「急ぐ」と最も近い意味はどれですか。\nA. 走る\nB. 休む", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-dongnghia", "N4", ""),
-    ("B03", "Câu dùng từ đúng:\nA. 服を洗濯します。\nB. 本を洗濯します。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-cachdung", "N4", ""),
-    ("B03", "Ghép 「先」 với một chữ để tạo từ có nghĩa 「giáo viên」:\n先___\nA. 生\nB. 客", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-taotu", "N4", ""),
-    ("B03", "私は{学校|がっこう}___行きます。\nA. に\nB. を", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-trotu", "N4", ""),
-    ("B03", "「〜ことにする」の意味はどれですか。\nA. quyết định làm gì\nB. đã làm xong", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "np-ynghia", "N4", ""),
-    ("B03", "Sắp xếp thành câu đúng:\nA. 学校に 私は 毎日 行きます\nB. 私は 毎日 学校に 行きます", "B", "TN", "2", "", "", "", "", "CLO1", "", "", "np-sapxep", "N4", ""),
-    ("B03", "Trong đoạn văn, 「ので」 biểu thị điều gì?\nA. Lý do / nguyên nhân\nB. Sự tương phản", "A", "TN", "2", "雨が降ったので、試合は中止になりました。", "", "", "", "CLO2", "", "", "np-doanvan", "N4", ""),
-    ("B03", "Câu nào có lỗi sai?\nA. 昨日、映画を見ました。\nB. 先週、図書館に行きました。\nC. 明日、雨を降りました。", "C", "TN", "2", "", "", "", "", "CLO1", "", "", "np-timloi", "N4", ""),
-    ("B03", "Chọn câu đáp phù hợp cho lời nói: 今日はとても暑いですね。\nA. はい、本当に暑いですね。\nB. 私は学生です。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "ht-dap", "N4", ""),
-    ("B03", "Thư viện mở cửa mấy giờ?\nA. 9 giờ đến 17 giờ\nB. 10 giờ đến 18 giờ", "A", "TN", "2", "図書館は月曜日が休みです。開館時間は9時から17時までです。", "", "", "", "CLO2", "", "", "doc-thongtin", "N4", ""),
-    ("B03", "Điểm chung của hai bài đọc là gì?\nA. Cả hai đều nói về giao thông công cộng\nB. Cả hai đều nói về giá vé", "A", "TN", "3", "Bài 1: Tàu điện giúp tiết kiệm thời gian.\nBài 2: Tàu điện thường đông người vào giờ cao điểm.", "", "", "", "CLO2", "", "", "doc-tonghop", "N4", ""),
-    ("B03", "Luận điểm chính của tác giả là gì?\nA. Đọc sách mỗi ngày giúp suy nghĩ sâu hơn\nB. Sách giấy đang biến mất", "A", "TN", "3", "Tác giả cho rằng việc đọc sách mỗi ngày giúp con người suy nghĩ sâu hơn.", "", "", "", "CLO2", "", "", "doc-chutruong", "N4", ""),
-    ("B03", "Đúng/sai theo bài đọc:\na) Trường có 500 sinh viên.\nb) Trường có 300 sinh viên học tiếng Nhật.", "ĐS", "DS", "2", "Trường có 500 sinh viên, trong đó 200 sinh viên học tiếng Nhật.", "", "", "", "CLO2", "", "", "doc-dungsai", "N4", ""),
-    ("B03", "Người nghe cần làm gì?\nA. Đến ga lúc 10 giờ\nB. Mang theo hộ chiếu", "A", "TN", "2", "", "", "[1] 明日、何時に駅前に集合しますか。\n[2] 10時に来てください。", "[1] Ngày mai mấy giờ tập trung ở trước ga?\n[2] Hãy đến lúc 10 giờ.", "CLO2", "", "", "nghe-point", "N4", ""),
-    ("B03", "Nội dung khái quát của đoạn hội thoại là gì?\nA. Thảo luận ba chủ đề trong cuộc họp\nB. Lên kế hoạch đi du lịch", "A", "TN", "2", "", "", "[1] 今日の会議は三つのテーマについて話し合います。\n[2] はい、まず予算からですね。", "[1] Cuộc họp hôm nay sẽ bàn về ba chủ đề.\n[2] Vâng, trước tiên là ngân sách.", "CLO2", "", "", "nghe-gaiyo", "N4", ""),
-    ("B03", "Cách nói nào lịch sự nhất để xin lỗi?\nA. すみません、少し遅れます。\nB. ごめん、遅れる。", "A", "TN", "2", "", "", "[1] 会議に少し遅れそうです。", "[1] Có vẻ tôi sẽ đến họp muộn một chút.", "CLO2", "", "", "nghe-hatsuwa", "N4", ""),
-    ("B03", "Chọn câu đáp ngay:\nA. ぜひ行きましょう。\nB. 私は先生です。", "A", "TN", "2", "", "", "[1] 明日、一緒に映画を見に行きませんか。", "[1] Ngày mai cùng đi xem phim không?", "CLO2", "", "", "nghe-sokuji", "N4", ""),
-    ("B03", "Hai người đang bàn về điều gì?\nA. Địa điểm đi du lịch tuần tới\nB. Kế hoạch học tiếng Nhật", "A", "TN", "3", "", "", "[1] 来週の旅行、どこに行きますか。\n[2] 京都に行きたいです。天気がいいといいですね。\n[1] そうですね。", "[1] Chuyến du lịch tuần tới, bạn đi đâu?\n[2] Tôi muốn đi Kyoto. Thời tiết đẹp thì tốt quá.\n[1] Đúng vậy.", "CLO2", "", "", "nghe-tonghop", "N4", ""),
-    ("B03", "Viết một đoạn văn 80–100 chữ về kế hoạch cuối tuần của bạn.", "", "TL", "3", "", "Đủ ý, đúng ngữ pháp, từ vựng phù hợp", "", "", "CLO3", "", "", "viet-sakubun", "N4", ""),
-    ("B03", "Viết lại câu sau bằng thể lịch sự (丁寧語):\n友達が来た。", "", "TL", "2", "", "友達が来ました。", "", "", "CLO3", "", "", "viet-vietlai", "N4", ""),
-    ("B03", "Trong tiếng Nhật thương mại, 「御社」 dùng để chỉ:\nA. Công ty của đối phương\nB. Công ty của mình", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "cn-kienthuc", "N4", ""),
+    ("B01", "「図書館」の読み方はどれですか。\nA. としょうかん\nB. としょかん\nC. とうしょかん\nD. としょかんいん", "B", "1", "", "", "", "", "CLO1", "", "", "kanji-doc", "N5", "moji_goi"),
+    ("B01", "「学校」を漢字で書くと？\nA. 学校\nB. 学交\nC. 覚校\nD. 学光", "A", "1", "", "", "", "", "CLO1", "", "", "kanji-viet", "N5", "moji_goi"),
+    ("B01", "この{手紙|てがみ}を【おくって】ください。\nA. 届って\nB. 返って\nC. 待って\nD. 送って", "D", "2", "", "", "", "", "CLO1", "", "", "kanji-viet", "N4", "moji_goi"),
+    ("B01", "{図書館|としょかん}は\u3000{朝|あさ}\u30009{時|じ}___\u3000{夕方|ゆうがた}\u30005{時|じ}までです。\nA. から\nB. まで\nC. より\nD. ほど", "A", "2", "", "", "", "", "CLO1", "", "", "tv-ngucanh", "N5", "moji_goi"),
+    ("B01", "「インターンシップを通して」と同じ意味はどれですか。\nA. 間に\nB. おかげで\nC. ために\nD. かわりに", "B", "2", "私は先月、インターンシップに参加しました。", "", "", "", "CLO1", "", "", "tv-dongnghia", "N3", "moji_goi"),
+    ("B01", "「{先生|せんせい}」を正しく使っている文はどれですか。\nA. 先生が本を読む。\nB. 先生を本が読む。\nC. 先生に本を読み。\nD. 先生と本を読ま。", "A", "2", "", "", "", "", "CLO1", "", "", "tv-cachdung", "N4", "moji_goi"),
+    ("B02", "彼が来ない___、会議は始まります。\nA. うちに\nB. うちは\nC. あいだ\nD. あいだに", "B", "2", "", "Cấu trúc 〜ないうちは: trong khi còn chưa…", "", "", "CLO2", "", "", "np-chon", "N3", "bunpou_dokkai"),
+    ("B02", "___ ___ ★ ___。\nA. は\nB. 私\nC. 学生\nD. です", "B", "3", "", "Sắp xếp: 私は学生です。", "", "", "CLO2", "", "", "np-sapxep", "N5", "bunpou_dokkai"),
+    ("B02", "文章の文法：次の文脈に合うものを選びなさい。\nA. したがって\nB. ところが\nC. そのうえ\nD. つまり", "D", "3", "彼は毎日日本語を勉強している。___、日本語が上手だ。", "", "", "", "CLO2", "", "", "np-doanvan", "N3", "bunpou_dokkai"),
+    ("B02", "Thư viện được xây dựng năm 1990.\nA. 正しい\nB. 正しくない\nC. 書かれていない\nD. わからない", "A", "2", "Thư viện trường được xây dựng năm 1990 và mở rộng năm 2015.", "", "", "", "CLO2", "", "", "doc-noidung", "N4", "bunpou_dokkai"),
+    ("B02", "Đoạn văn nói về điều gì?\nA. Lợi ích của thư viện\nB. Lịch sử xây dựng\nC. Cách mượn sách\nD. Giờ mở cửa", "A", "3", "Nhiều sinh viên chọn học ở thư viện vì yên tĩnh và có nhiều sách mới.", "", "", "", "CLO2", "", "", "doc-tieude", "N3", "bunpou_dokkai"),
+    ("B02", "Thông báo tuyển dụng yêu cầu gì?\nA. Bằng cấp\nB. Kinh nghiệm 2 năm\nC. Tiếng Nhật N2\nD. Có xe riêng", "C", "2", "【スタッフ募集】日本語能力N2以上、週3日から勤務可。", "", "", "", "CLO2", "", "", "doc-thongtin", "N2", "bunpou_dokkai"),
+    ("B03", "女{おんな}の人{ひと}は これから どこへ 行{い}きますか。\nA. 1かい\nB. 2かい\nC. 3かい\nD. 4かい", "B", "1", "", "くつうりば = quầy giày dép", "[3] デパートで 女{おんな}の人{ひと}と 店員{てんいん}が はなしています。\n[1] すみません、くつうりばは どこですか。\n[2] 2階{かい}に なりました。", "[3] Ở cửa hàng, người phụ nữ và nhân viên đang nói chuyện.\n[1] Xin lỗi, quầy giày ở đâu?\n[2] Đã chuyển xuống tầng 2.", "CLO1", "", "", "nghe-kadai", "N5", "choukai"),
+    ("B03", "男の人が一番伝えたいことは何ですか。\nA. 早起きが大切\nB. 朝食を抜くべき\nC. 運動が大事\nD. 睡眠を十分に", "D", "2", "", "", "毎日忙しいですが、睡眠だけは十分にとるようにしています。", "Dù bận, tôi luôn cố ngủ đủ giấc.", "CLO1", "", "", "nghe-point", "N3", "choukai"),
+    ("B03", "「すみません、少し待っていただけますか。」に対する返事はどれですか。\nA. はい、かしこまりました。\nB. いいえ、待ちます。\nC. はい、待たせました。\nD. いいえ、どういたしまして。", "A", "2", "", "", "すみません、少し待っていただけますか。", "Xin lỗi, anh/chị đợi một chút được không?", "CLO1", "", "", "nghe-hatsuwa", "N2", "choukai"),
 ]
 
 
@@ -2632,11 +2624,44 @@ def make_import_template():
                     "Dạng bài: ghi mã dạng bài đúng với kỹ năng câu kiểm tra (xem danh mục trong app, mục Dạng bài); "
                     "các câu cùng một đoạn văn ghi cùng một dạng bài. "
                     "không thêm cột ngoài danh sách trên, không gộp ô, không để dòng trống giữa các câu.")
+    d.add_paragraph("Mọi câu đều là TRẮC NGHIỆM 4 phương án A–D; cột Loại đã bỏ hẳn. "
+                    "Phân loại theo trục mới: JLPT (N5–N1) → Phần thi (moji_goi / bunpou_dokkai / choukai) "
+                    "→ Dạng bài (xem mẫu riêng cho từng phần).")
     t = d.add_table(rows=1, cols=len(IMPORT_HEADERS))
     t.style = "Table Grid"
     for c, h in zip(t.rows[0].cells, IMPORT_HEADERS):
         c.text = h
     examples = IMPORT_EXAMPLES
+    for ex in examples:
+        cells = t.add_row().cells
+        for c, v in zip(cells, ex):
+            c.text = v
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+def make_part_import_template(part):
+    """Mẫu Word nhập liệu theo **phần thi** (R2): chỉ gồm dạng bài của phần đó, 100% trắc nghiệm A–D.
+
+    part: "moji_goi" | "bunpou_dokkai" | "choukai" (xem jlpt_axis.PARTS).
+    """
+    from jlpt_axis import PART_LABELS, TASKS_BY_PART
+    if part not in TASKS_BY_PART:
+        raise ValueError(f"phần thi không hợp lệ: {part!r}")
+    d = Document()
+    head = d.add_paragraph()
+    run = head.add_run(f"MẪU NHẬP CÂU HỎI — {part} · {PART_LABELS[part]}")
+    run.bold = True
+    d.add_paragraph("Mọi câu đều TRẮC NGHIỆM 4 phương án A–D. Không còn cột Loại; "
+                    "dạng bài chọn trong cột Dạng bài của phần này:")
+    for code in TASKS_BY_PART[part]:
+        d.add_paragraph(f"• {code}", style="List Bullet")
+    t = d.add_table(rows=1, cols=len(IMPORT_HEADERS))
+    t.style = "Table Grid"
+    for c, h in zip(t.rows[0].cells, IMPORT_HEADERS):
+        c.text = h
+    examples = [ex for ex in IMPORT_EXAMPLES if ex[11] in TASKS_BY_PART[part]] or IMPORT_EXAMPLES[:2]
     for ex in examples:
         cells = t.add_row().cells
         for c, v in zip(cells, ex):
@@ -2691,7 +2716,7 @@ def export_row(r):
     answer = r["answer"]
     if qtype == "DS":  # DSD -> Đ S Đ (nhập lại được)
         answer = " ".join("Đ" if c == "D" else "S" for c in answer)
-    return [r["code"], r["chapter_code"], "\n".join(lines), answer, qtype, str(r["bloom"]), r["passage"],
+    return [r["code"], r["chapter_code"], "\n".join(lines), answer, str(r["bloom"]), r["passage"],
             r["solution"], r["transcript"], r["translation"], r["clo"], ", ".join(tags_list(r["tags"])), str(r["word_limit"] or ""),
             r["task"], r["jlpt_level"] or "", r["section"] or "", STATUSES.get(r["status"], "")]
 

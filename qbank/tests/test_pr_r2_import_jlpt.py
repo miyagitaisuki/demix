@@ -48,15 +48,16 @@ def test_header_mapping_recognises_aliases():
     cols, missing = app.map_import_header(app.IMPORT_HEADERS)
     assert missing == []
     assert {"jlpt", "section"} <= set(cols)
-    cols2, _ = app.map_import_header(["Mã chương", "Nội dung", "Đáp án", "Loại", "Mức",
+    cols2, _ = app.map_import_header(["Mã chương", "Nội dung", "Đáp án", "Mức",
                                       "JLPT level", "Kỹ năng thi"])
-    assert cols2["jlpt"] == 5 and cols2["section"] == 6
+    assert cols2["jlpt"] == 4 and cols2["section"] == 5
 
 
 def test_db_sync_counts_new_columns_as_imported():
     assert "jlpt_level" in check_db_sync.COLUMN_TO_HEADER
     assert "section" in check_db_sync.COLUMN_TO_HEADER
     assert "jlpt_level" not in check_db_sync.NOT_IMPORTED
+    assert "qtype" in check_db_sync.NOT_IMPORTED  # R2: bỏ cột Loại khỏi file nhập
     assert check_db_sync.check() == []
 
 
@@ -64,7 +65,7 @@ def test_db_sync_counts_new_columns_as_imported():
 
 def test_parse_rows_reads_jlpt_and_section(captured):
     header = list(app.IMPORT_HEADERS)
-    row = ["B01", "Câu mẫu?\nA. a\nB. b", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "np-chon", "N3", "goi"]
+    row = ["B01", "Câu mẫu?\nA. a\nB. b", "A", "2", "", "", "", "", "CLO1", "", "", "np-chon", "N3", "goi"]
     res = app.parse_rows([[header, row]], 1, dry_run=True)
     assert res["added"] == 1 and res["errors"] == []
     payload = captured[0]
@@ -75,7 +76,7 @@ def test_parse_rows_reads_jlpt_and_section(captured):
 
 def test_parse_rows_accepts_empty_new_columns(captured):
     header = list(app.IMPORT_HEADERS)
-    row = ["B01", "Câu mẫu?\nA. a\nB. b", "A", "TN", "2", "", "", "", "", "", "", "", "", "", ""]
+    row = ["B01", "Câu mẫu?\nA. a\nB. b", "A", "2", "", "", "", "", "", "", "", "", "", ""]
     res = app.parse_rows([[header, row]], 1, dry_run=True)
     assert res["added"] == 1 and res["errors"] == []
     assert captured[0]["jlpt_level"] == "" and captured[0]["section"] == ""

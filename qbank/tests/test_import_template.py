@@ -36,16 +36,16 @@ def template_header():
 
 
 def test_template_has_tag_and_word_limit_columns():
-    assert template_header() == ["Mã chương", "Nội dung", "Đáp án", "Loại", "Mức",
+    assert template_header() == ["Mã chương", "Nội dung", "Đáp án", "Mức",
                                  "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài",
-                                 "JLPT", "Phần thi"]
+                                 "JLPT", "Phần thi"]  # R2: bỏ hẳn cột "Loại" (100% trắc nghiệm A–D)
 
 
-def test_template_guidance_mentions_new_types():
+def test_template_guidance_mentions_mcq_only():
     doc = Document(io.BytesIO(app.make_import_template()))
     text = "\n".join(p.text for p in doc.paragraphs)
-    for keyword in ("tfng", "noitieude", "ghinhan", "Số từ"):
-        assert keyword in text
+    for keyword in ("trắc nghiệm", "JLPT", "Phần thi"):
+        assert keyword in text.lower() or keyword in text
 
 
 def test_template_examples_import_without_errors(captured):
@@ -54,16 +54,13 @@ def test_template_examples_import_without_errors(captured):
     assert len(result["rows"]) == len(app.IMPORT_EXAMPLES)
 
 
-def test_new_types_reach_the_question_payload(captured):
+def test_all_examples_are_mcq(captured):
     app.parse_import(app.make_import_template(), 1, dry_run=True)
-    tags = [p["tags"] for p in captured]
-    assert any("tfng" in t for t in tags)
-    assert any("noitieude" in t for t in tags)
-    assert any("ghinhan" in t for t in tags)
-    limits = [p["word_limit"] for p in captured if p["qtype"] == "DT"]
-    assert 2 in limits  # ví dụ điền từ có Số từ = 2
-    tfng = next(p for p in captured if "tfng" in p["tags"])
-    assert tfng["qtype"] == "TN" and tfng["answer"] == "A"
+    assert captured and all(p["qtype"] == "TN" for p in captured)
+    # mọi ví dụ đều có phần thi hợp lệ và thuộc 3 phần của trục mới
+    import jlpt_axis
+    parts = {r[13] for r in app.IMPORT_EXAMPLES}
+    assert parts <= set(jlpt_axis.PARTS) and parts == set(jlpt_axis.PARTS)
 
 
 def test_csv_template_has_same_columns_and_examples(captured):

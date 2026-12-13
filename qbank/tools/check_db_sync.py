@@ -24,12 +24,13 @@ SAMPLE_DIR = os.path.join(BASE, "mau_nhap")
 # cột CSDL của câu hỏi -> tiêu đề cột trong file nhập/xuất
 COLUMN_TO_HEADER = {
     "code": "Mã câu", "chapter_id": "Mã chương", "content": "Nội dung", "options": "Nội dung", "answer": "Đáp án",
-    "qtype": "Loại", "bloom": "Mức", "passage": "Đoạn văn", "solution": "Lời giải", "transcript": "Transcript",
+    "bloom": "Mức", "passage": "Đoạn văn", "solution": "Lời giải", "transcript": "Transcript",
     "translation": "Dịch", "clo": "CLO", "tags": "Thẻ", "word_limit": "Số từ", "status": "Trạng thái", "task": "Dạng bài",
-    "jlpt_level": "JLPT", "section": "Phần thi",
+    "jlpt_level": "JLPT", "section": "Phần thi",  # R2: bỏ "qtype" khỏi file nhập (100% trắc nghiệm A–D)
 }
 # cột do app tự quản lý, không nằm trong file nhập (hình/âm thanh, điểm, rubric, khóa nội bộ)
-NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric"}
+NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric",
+                "qtype"}  # R2: cột CSDL còn cho dữ liệu cũ, nhưng không còn trong file nhập/xuất
 
 
 def question_columns(src):
