@@ -1,0 +1,3 @@
+# venv riêng N1v2 (ngoài QBank.exe, ngoài requirements chính).
+# Dựng: xem tools/n2_ingest/README.md
+trafilatura==2.4.0
