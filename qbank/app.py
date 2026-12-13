@@ -53,40 +53,20 @@ else:
 DB_PATH = os.path.join(DATA_DIR, "data", "qbank.db")
 TPL_DIR = os.path.join(DATA_DIR, "templates")
 STATIC = os.path.join(RES_DIR, "static")
-STATUSES = {"nhap": "Nháp", "da_duyet": "Đã duyệt", "ngung": "Ngưng dùng"}  # chỉ câu "da_duyet" được ra đề
+from config import *  # noqa: F401,F403  (R3a: hằng số nghiệp vụ)
 MEDIA_DIR = os.path.join(DATA_DIR, "data", "media")  # hình ảnh và âm thanh đính kèm câu hỏi
-MEDIA_EXT = {"png": "image", "jpg": "image", "jpeg": "image", "gif": "image", "webp": "image",
-             "mp3": "audio", "wav": "audio", "ogg": "audio", "m4a": "audio"}
-MEDIA_MAX = {"image": 5 * 1024 * 1024, "audio": 15 * 1024 * 1024}
-MEDIA_NAME = re.compile(r"[a-f0-9]{32}\.(png|jpe?g|gif|webp|mp3|wav|ogg|m4a)")
-BLOOM = {1: "Biết", 2: "Hiểu", 3: "Vận dụng", 4: "Phân tích", 5: "Đánh giá"}
-LETTERS = "ABCDEFGHIJKL"  # tối đa 12 phương án (nối tiêu đề); TN thường vẫn tối đa 8
-QTYPES = ("TN", "DS", "DT", "TL")  # trắc nghiệm, đúng/sai, điền từ, tự luận
-JLPT_LEVELS = ("N5", "N4", "N3", "N2", "N1")  # R2: phân loại JLPT trên câu hỏi (rỗng = chưa phân loại)
 # Câu TN có thẻ "TFNG" là dạng Đúng / Sai / Không có thông tin (IELTS Reading), dùng phương án cố định
-TFNG_TAG = ",tfng,"
-TFNG_OPTIONS = ("正（真）", "誤（偽）", "情報なし（書かれていない）")
 # Câu TN có thẻ "noitieude" là nối tiêu đề (matching headings): nhiều đoạn dùng chung một danh sách tiêu đề,
 # danh sách in một lần trước nhóm câu và không xáo thứ tự phương án
-MATCH_TAG = "noitieude"
-MATCH_MAX_OPTIONS = 12
 
 
-def has_tag(it, name):
-    return name in [str(t).lower() for t in (it.get("tags") or [])]
 
 
-def is_match(it):
-    return it.get("qtype") == "TN" and has_tag(it, MATCH_TAG)
 
 
 # Ghi nhãn sơ đồ: câu DT có thẻ "ghinhan" kèm hình (ảnh có các vị trí đánh số); mỗi vị trí là một câu
-LABEL_TAG = "ghinhan"
-LABEL_HINT = "Nhìn hình và ghi tên đúng cho vị trí được đánh số."
 
 
-def is_label(it):
-    return it.get("qtype") == "DT" and has_tag(it, LABEL_TAG)
 
 
 # ---------------------------------------------------------------- dạng bài
