@@ -221,14 +221,20 @@ def classify(row, scope: dict, textbook_name: str) -> dict:
 # ---------------------------------------------------------------- chạy
 
 
-def load_rows(conn: sqlite3.Connection):
+def load_rows(conn: sqlite3.Connection, *, apply: bool = False):
+    """Đọc toàn bộ câu hỏi. Dry-run TUYỆT ĐỐI không ghi: thiếu cột thì đọc bằng '' thay vì ALTER."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
-    for need in ("jlpt_level", "section"):
-        if need not in cols:
+    missing = [c for c in ("jlpt_level", "section") if c not in cols]
+    if missing and apply:
+        for need in missing:
             conn.execute(f"ALTER TABLE questions ADD COLUMN {need} TEXT NOT NULL DEFAULT ''")
-    sql = """
+        cols |= set(missing)
+    level_expr = "qs.jlpt_level" if "jlpt_level" in cols else "''"
+    section_expr = "qs.section" if "section" in cols else "''"
+    sql = f"""
         SELECT qs.id, qs.code, qs.status, qs.qtype, qs.content, qs.options, qs.answer,
-               qs.transcript, qs.solution, qs.tags, qs.task, qs.jlpt_level, qs.section,
+               qs.transcript, qs.solution, qs.tags, qs.task,
+               {level_expr} AS jlpt_level, {section_expr} AS section,
                ch.code AS chapter_code, ch.scope AS chapter_scope, t.name AS textbook_name
           FROM questions qs
           JOIN chapters ch ON ch.id = qs.chapter_id
@@ -238,9 +244,9 @@ def load_rows(conn: sqlite3.Connection):
     return conn.execute(sql).fetchall()
 
 
-def plan(conn) -> list[dict]:
+def plan(conn, *, apply: bool = False) -> list[dict]:
     out = []
-    for row in load_rows(conn):
+    for row in load_rows(conn, apply=apply):
         try:
             scope = json.loads(row["chapter_scope"] or "{}")
         except (TypeError, ValueError):
@@ -344,7 +350,7 @@ def run(db_path: str, out_dir: str, *, apply: bool = False, hard_delete: bool = 
         backup = backup_db(db_path, backup_dir)
     conn = connect(db_path)
     try:
-        items = plan(conn)
+        items = plan(conn, apply=apply)
         stats = apply_plan(conn, items, hard_delete) if apply else None
     finally:
         conn.close()
