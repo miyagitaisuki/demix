@@ -47,4 +47,4 @@ def is_label(it):
     return it.get("qtype") == "DT" and has_tag(it, LABEL_TAG)
 
 
-__all__ = [n for n in dir() if not n.startswith("_")]
+__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
