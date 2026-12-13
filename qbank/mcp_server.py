@@ -58,15 +58,47 @@ def _int(v, name):
 
 # ---------------------------------------------------------------- tools
 def tool_list_tree(args):
-    """Cây học phần → giáo trình → chương, kèm số câu của từng chương."""
+    """Cây học phần → giáo trình → chương, kèm số câu (và scope nếu include_scope=true)."""
     t = api("GET", "/api/tree")
+    inc = bool(args.get("include_scope"))
+    chapters = []
+    for c in t["chapters"]:
+        item = {"id": c["id"], "textbook_id": c["textbook_id"], "code": c["code"],
+                "title": c["title"], "questions": c["count"]}
+        if inc:
+            item["scope"] = c.get("scope") or {}
+        chapters.append(item)
     return {
         "courses": [{"id": c["id"], "name": c["name"], "code": c["code"]} for c in t["courses"]],
         "textbooks": [{"id": b["id"], "name": b["name"], "code": b["code"], "course_ids": b["course_ids"]}
                       for b in t["textbooks"]],
-        "chapters": [{"id": c["id"], "textbook_id": c["textbook_id"], "code": c["code"],
-                      "title": c["title"], "questions": c["count"]} for c in t["chapters"]],
+        "chapters": chapters,
     }
+
+
+def tool_get_chapter_context(args):
+    """Lấy phạm vi kiến thức (scope: JLPT, ngữ pháp, từ vựng, Kanji, mẫu cấm) và các câu mẫu đã duyệt của một chương."""
+    cid = _int(args.get("chapter_id"), "chapter_id")
+    limit = int(args.get("sample_limit") or 5)
+    return api("GET", f"/api/chapters/{cid}/context", params={"limit": limit})
+
+
+def tool_set_chapter_scope(args):
+    """Cập nhật phạm vi kiến thức (JLPT, ngữ pháp, từ vựng, Kanji, mẫu cấm, ghi chú) cho một chương."""
+    cid = _int(args.get("chapter_id"), "chapter_id")
+    body = {k: args[k] for k in ("jlpt_level", "grammar_points", "vocab_whitelist",
+                                 "kanji_list", "forbidden_patterns", "notes") if k in args}
+    return api("PUT", f"/api/chapters/{cid}/scope", body=body)
+
+
+def tool_import_chapter_scopes(args):
+    """Nhập hàng loạt phạm vi kiến thức (scope) cho nhiều chương của một giáo trình. Mặc định dry_run=true."""
+    tid = _int(args.get("textbook_id"), "textbook_id")
+    items = args.get("items")
+    if not isinstance(items, list) or not items:
+        raise ApiError("Thiếu danh sách items")
+    dry = args.get("dry_run", True) is not False
+    return api("POST", "/api/chapters/import-scope", body={"textbook_id": tid, "items": items, "dry_run": dry})
 
 
 def tool_list_questions(args):
@@ -140,22 +172,25 @@ def tool_import_chapters(args):
 def _auto_check(body, allow_similar):
     """Kiểm trùng TỰ ĐỘNG trước khi tạo câu (và trước khi tốn thời gian tạo audio). Trả về cảnh báo (list) hoặc raise ApiError.
     App cũ chưa có route kiểm trùng thì bỏ qua và báo trong cảnh báo."""
-    item = {k: body[k] for k in ("chapter_id", "qtype", "content", "options")}
+    item = {k: body[k] for k in ("chapter_id", "qtype", "content", "options", "passage")}
     try:
         res = api("POST", "/api/check-candidates", body={"items": [item]})["results"][0]
     except ApiError as e:
         if "không tìm thấy" in str(e):
             return ["Chưa kiểm câu gần giống: app chưa có route kiểm trùng (cần build lại QBank.exe)."]
         raise
+    if res.get("violations"):
+        raise ApiError("Vi phạm quy chuẩn QBank/GEMINI.md: " + " | ".join(res["violations"]))
     codes = lambda lst: ", ".join(f"{x['code']}" + (f" ({round(x['ratio'] * 100)}%)" if "ratio" in x else "") for x in lst)
     if res["status"] == "trùng":
         raise ApiError(f"Câu đã có trong cùng chương ({codes(res['exact'])}). Không tạo; hãy viết câu khác.")
     if res["status"] == "gần giống" and not allow_similar:
         raise ApiError(f"Câu gần giống câu đã có: {codes(res['similar'])}. Hãy đổi chủ đề/số liệu/hội thoại, hoặc hỏi người dùng "
                        "rồi gọi lại với allow_similar=true.")
+    warns = list(res.get("warnings") or [])
     if res["status"] == "trùng chương khác":
-        return [f"Trùng nội dung với câu {codes(res['exact'])} ở chương khác"]
-    return []
+        warns.append(f"Trùng nội dung với câu {codes(res['exact'])} ở chương khác")
+    return warns
 
 
 def tool_create_question(args):
@@ -193,7 +228,7 @@ def tool_create_question(args):
             raise ApiError('audio_target phải là "question" hoặc "passage"')
         if target == "passage" and not str(body["passage"]).strip():
             raise ApiError("Gắn audio vào đoạn văn thì phải có passage")
-        audio = api("POST", "/api/tts", body={"script": script, "engine": args.get("audio_engine") or "voicevox",
+        audio = api("POST", "/api/tts", body={"script": script, "engine": args.get("audio_engine") or "aivis",
                                               "level": args.get("audio_level")})
         key = "passage_media" if target == "passage" else "media"
         body.setdefault(key, []).append(audio)
@@ -715,15 +750,20 @@ def _resolve_template(exam_type):
     return tpl, norm in ("trac_nghiem", "de_trac_nghiem", "tn")
 
 
-def _allocate_matrix(candidates, num_questions):
-    """Phân bổ đều num_questions vào các cặp (chapter_id, bloom) theo số câu đã duyệt hiện có."""
+def _allocate_matrix(candidates, num_questions, prefer_unused=True):
+    """Phân bổ đều num_questions vào các cặp (chapter_id, bloom) theo số câu đã duyệt hiện có.
+    Khi prefer_unused=True, ưu tiên dùng câu chưa từng ra đề (used_count == 0) trước."""
+    if len(candidates) < num_questions:
+        raise ApiError(f"Ngân hàng chỉ có {len(candidates)} câu đã duyệt khớp điều kiện (cần {num_questions} câu).")
+    pool = candidates
+    if prefer_unused:
+        unused = [q for q in candidates if int(q.get("used_count") or 0) == 0]
+        if len(unused) >= num_questions:
+            pool = unused
     buckets = {}
-    for q in candidates:
+    for q in pool:
         key = (int(q["chapter_id"]), int(q["bloom"]))
         buckets[key] = buckets.get(key, 0) + 1
-    total_avail = sum(buckets.values())
-    if total_avail < num_questions:
-        raise ApiError(f"Ngân hàng chỉ có {total_avail} câu đã duyệt khớp điều kiện (cần {num_questions} câu).")
     keys = sorted(buckets)
     picked = {k: 0 for k in keys}
     remaining = num_questions
@@ -741,9 +781,45 @@ def _allocate_matrix(candidates, num_questions):
     return [{"chapter_id": cid, "bloom": bloom, "n": n} for (cid, bloom), n in sorted(picked.items()) if n > 0]
 
 
+def _allocate_passages(candidates, num_passages, prefer_unused=True):
+    """Phân bổ đều num_passages đoạn văn theo từng chương dựa trên các câu có passage_id."""
+    by_pid = {}
+    for q in candidates:
+        pid = q.get("passage_id")
+        if not pid:
+            continue
+        rec = by_pid.setdefault(pid, {"chapter_id": int(q["chapter_id"]), "used": 0})
+        rec["used"] = max(rec["used"], int(q.get("used_count") or 0))
+    if len(by_pid) < num_passages:
+        raise ApiError(f"Ngân hàng chỉ có {len(by_pid)} đoạn văn đã duyệt khớp điều kiện (cần {num_passages} đoạn).")
+    pool = list(by_pid.values())
+    if prefer_unused:
+        unused = [p for p in pool if p["used"] == 0]
+        if len(unused) >= num_passages:
+            pool = unused
+    buckets = {}
+    for p in pool:
+        buckets[p["chapter_id"]] = buckets.get(p["chapter_id"], 0) + 1
+    keys = sorted(buckets)
+    picked = {k: 0 for k in keys}
+    remaining = num_passages
+    while remaining > 0:
+        progressed = False
+        for k in keys:
+            if remaining == 0:
+                break
+            if picked[k] < buckets[k]:
+                picked[k] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+    return [{"chapter_id": cid, "n": n} for cid, n in sorted(picked.items()) if n > 0]
+
+
 def tool_create_exam(args):
-    """Tạo đề thi nhanh từ QBank chỉ với: tên bài thi, học phần, thời gian làm bài, số câu và loại đề mong muốn.
-    Tự động tìm học phần, trích đều các câu đã duyệt theo chương và mức Bloom, điền thông tin đầu đề và xuất file zip.
+    """Tạo đề thi nhanh từ QBank với tên bài thi, học phần, thời gian làm bài, số câu (hoặc blueprint đa phần gồm cả câu đơn & đoạn văn) và loại đề.
+    Tự động tìm học phần, ưu tiên câu chưa từng ra đề, trích đều theo chương/mức Bloom và xuất file zip.
     Mặc định dry_run=true (chỉ xem trước danh sách câu được trích); đặt dry_run=false và confirm=true kèm out_dir để xuất file thật."""
     exam_name = str(args.get("exam_name") or "").strip()
     if not exam_name:
@@ -751,15 +827,23 @@ def tool_create_exam(args):
     duration = _int(args.get("duration"), "duration")
     if duration <= 0:
         raise ApiError("Thời gian làm bài (duration) phải là số phút dương")
-    num_questions = _int(args.get("num_questions"), "num_questions")
+
+    blueprint = args.get("blueprint")
+    if blueprint is not None and (not isinstance(blueprint, list) or not blueprint):
+        raise ApiError("blueprint phải là danh sách phần không rỗng")
+    if blueprint:
+        num_questions = sum(int(sec.get("num_questions") or 0) + int(sec.get("num_passages") or 0) for sec in blueprint)
+    else:
+        num_questions = _int(args.get("num_questions"), "num_questions")
     if num_questions <= 0:
-        raise ApiError("Số câu mong muốn (num_questions) phải là số nguyên dương")
+        raise ApiError("Số câu (hoặc số đoạn văn) mong muốn phải > 0")
 
     tree = api("GET", "/api/tree")
     course = _resolve_course(args.get("course") if args.get("course") is not None else args.get("course_id"), tree)
     template, is_tn_preset = _resolve_template(args.get("exam_type") or args.get("template"))
+    prefer_unused = args.get("prefer_unused", True) is not False
 
-    qtype = args.get("qtype") or ("TN" if is_tn_preset else None)
+    qtype = args.get("qtype") or ("TN" if (is_tn_preset and not blueprint) else None)
     if qtype and qtype not in ("TN", "DS", "DT", "TL"):
         raise ApiError("qtype phải là TN, DS, DT hoặc TL")
     tasks = args.get("tasks")
@@ -767,27 +851,58 @@ def tool_create_exam(args):
         raise ApiError("tasks phải là danh sách mã dạng bài")
 
     params = {"course_id": course["id"], "status": "da_duyet"}
-    if qtype:
+    if qtype and not blueprint:
         params["qtype"] = qtype
-    candidates = api("GET", "/api/questions", params)
-    if isinstance(candidates, dict):
-        candidates = candidates.get("items", [])
+    all_candidates = api("GET", "/api/questions", params)
+    if isinstance(all_candidates, dict):
+        all_candidates = all_candidates.get("items", [])
 
-    chapter_ids = args.get("chapter_ids")
-    if chapter_ids is not None:
-        if not isinstance(chapter_ids, list) or not chapter_ids:
-            raise ApiError("chapter_ids phải là danh sách ID chương không rỗng")
-        allowed_ch = {_int(c, "chapter_ids") for c in chapter_ids}
-        candidates = [q for q in candidates if int(q.get("chapter_id", 0)) in allowed_ch]
-    if tasks:
-        task_set = set(tasks)
-        candidates = [q for q in candidates if (q.get("task") or "") in task_set]
+    def _filter_cands(cands, f_qtype, f_chaps, f_tasks):
+        out = cands
+        if f_qtype:
+            out = [q for q in out if q.get("qtype") == f_qtype]
+        if f_chaps is not None:
+            if not isinstance(f_chaps, list) or not f_chaps:
+                raise ApiError("chapter_ids phải là danh sách ID chương không rỗng")
+            allowed_ch = {_int(c, "chapter_ids") for c in f_chaps}
+            out = [q for q in out if int(q.get("chapter_id", 0)) in allowed_ch]
+        if f_tasks:
+            task_set = set(f_tasks)
+            out = [q for q in out if (q.get("task") or "") in task_set]
+        return out
 
-    matrix = _allocate_matrix(candidates, num_questions)
-    section = {"title": "", "qtype": qtype, "shuffle": args.get("shuffle", True) is not False, "matrix": matrix}
-    if tasks:
-        section["tasks"] = tasks
-    sections = [section]
+    if blueprint:
+        sections = []
+        for idx, sec in enumerate(blueprint):
+            s_qtype = sec.get("qtype")
+            if s_qtype and s_qtype not in ("TN", "DS", "DT", "TL"):
+                raise ApiError(f"blueprint[{idx}].qtype phải là TN, DS, DT hoặc TL")
+            s_num = int(sec.get("num_questions") or 0)
+            s_pass = int(sec.get("num_passages") or 0)
+            if s_num <= 0 and s_pass <= 0:
+                raise ApiError(f"blueprint[{idx}] cần num_questions > 0 hoặc num_passages > 0")
+            s_chaps = sec.get("chapter_ids") if sec.get("chapter_ids") is not None else args.get("chapter_ids")
+            s_tasks = sec.get("tasks") if sec.get("tasks") is not None else tasks
+            cands = _filter_cands(all_candidates, s_qtype, s_chaps, s_tasks)
+            matrix = _allocate_matrix([q for q in cands if not q.get("passage_id")], s_num, prefer_unused=prefer_unused) if s_num > 0 else []
+            passages = _allocate_passages(cands, s_pass, prefer_unused=prefer_unused) if s_pass > 0 else []
+            sec_obj = {
+                "title": str(sec.get("title") or "").strip(),
+                "qtype": s_qtype,
+                "shuffle": sec.get("shuffle", args.get("shuffle", True)) is not False,
+                "matrix": matrix,
+                "passages": passages,
+            }
+            if s_tasks:
+                sec_obj["tasks"] = s_tasks
+            sections.append(sec_obj)
+    else:
+        cands = [q for q in _filter_cands(all_candidates, qtype, args.get("chapter_ids"), tasks) if not q.get("passage_id")]
+        matrix = _allocate_matrix(cands, num_questions, prefer_unused=prefer_unused)
+        section = {"title": "", "qtype": qtype, "shuffle": args.get("shuffle", True) is not False, "matrix": matrix}
+        if tasks:
+            section["tasks"] = tasks
+        sections = [section]
 
     course_meta = dict(course.get("exam_meta") or {})
     meta = {
@@ -928,8 +1043,29 @@ def _obj(props, required=()):
 
 TOOLS = [
     {"name": "list_tree", "handler": tool_list_tree,
-     "description": "Liệt kê học phần, giáo trình và chương (kèm số câu). Dùng để lấy id trước khi thao tác.",
-     "inputSchema": _obj({})},
+     "description": "Liệt kê học phần, giáo trình và chương (kèm số câu). Đặt include_scope=true để lấy thêm phạm vi kiến thức từng chương.",
+     "inputSchema": _obj({"include_scope": {"type": "boolean", "default": False}})},
+    {"name": "get_chapter_context", "handler": tool_get_chapter_context,
+     "description": "GỌI TRƯỚC KHI TẠO CÂU HỎI: lấy phạm vi kiến thức (JLPT, ngữ pháp, từ vựng, Kanji, mẫu cấm, phạm vi lũy tiến) và các câu đã duyệt mẫu của chương.",
+     "inputSchema": _obj({"chapter_id": {"type": "integer"}, "sample_limit": {"type": "integer", "minimum": 0, "maximum": 20, "default": 5}}, ["chapter_id"])},
+    {"name": "set_chapter_scope", "handler": tool_set_chapter_scope,
+     "description": "Cập nhật phạm vi kiến thức (JLPT, ngữ pháp, từ vựng, Kanji, mẫu cấm, ghi chú) cho một chương.",
+     "inputSchema": _obj({
+         "chapter_id": {"type": "integer"},
+         "jlpt_level": {"type": "string", "enum": ["", "N5", "N4", "N3", "N2", "N1"]},
+         "grammar_points": {"type": "array", "items": {"type": "string"}},
+         "vocab_whitelist": {"type": "array", "items": {"type": "string"}},
+         "kanji_list": {"type": "array", "items": {"type": "string"}},
+         "forbidden_patterns": {"type": "array", "items": {"type": "string"}},
+         "notes": {"type": "string"},
+     }, ["chapter_id"])},
+    {"name": "import_chapter_scopes", "handler": tool_import_chapter_scopes,
+     "description": "Nhập hàng loạt phạm vi kiến thức (scope) theo mã chương cho một giáo trình. Mặc định chỉ kiểm tra (dry_run=true); chỉ đặt dry_run=false sau khi người dùng xác nhận.",
+     "inputSchema": _obj({
+         "textbook_id": {"type": "integer"},
+         "items": {"type": "array", "items": {"type": "object"}},
+         "dry_run": {"type": "boolean", "default": True},
+     }, ["textbook_id", "items"])},
     {"name": "list_questions", "handler": tool_list_questions,
      "description": "Tìm câu hỏi trong ngân hàng. Trả về tối đa 50 câu mỗi trang.",
      "inputSchema": _obj({
@@ -980,7 +1116,7 @@ TOOLS = [
          "status": {"type": "string", "enum": ["nhap", "da_duyet", "ngung"]},
          "audio_script": {"type": "string"},
          "audio_target": {"type": "string", "enum": ["question", "passage"], "default": "question"},
-         "audio_engine": {"type": "string", "description": "voicevox (mặc định), aivis, edge… theo textts"},
+         "audio_engine": {"type": "string", "description": "aivis (mặc định), voicevox, edge… theo textts"},
          "audio_level": {"type": "string", "enum": ["N5", "N4", "N3", "N2", "N1"]},
          "image_path": {"type": "string", "description": "Đường dẫn 1 file ảnh (png, jpg, jpeg, gif, webp; tối đa 5 MB) trên máy chạy app"},
          "image_paths": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
@@ -1114,7 +1250,10 @@ TOOLS = [
          "exam_name": {"type": "string", "description": "Tên bài thi (ví dụ: Kiểm tra giữa kỳ Tiếng Nhật 1)"},
          "course": {"type": "string", "description": "Tên học phần, mã học phần hoặc ID học phần"},
          "duration": {"type": "integer", "minimum": 1, "description": "Thời gian làm bài (phút)"},
-         "num_questions": {"type": "integer", "minimum": 1, "description": "Tổng số câu hỏi mong muốn"},
+         "num_questions": {"type": "integer", "minimum": 1, "description": "Tổng số câu hỏi mong muốn (bỏ qua nếu truyền blueprint)"},
+         "blueprint": {"type": "array", "description": "Tùy chọn: cấu trúc đề nhiều phần; mỗi phần gồm {title, qtype, num_questions, num_passages, tasks, chapter_ids, shuffle}",
+                       "items": {"type": "object"}},
+         "prefer_unused": {"type": "boolean", "default": True, "description": "Ưu tiên câu chưa từng ra đề (mặc định true)"},
          "exam_type": {"type": "string", "default": "chuan",
                        "description": "Loại đề: chuan (đề thi chuẩn), trac_nghiem, giua_ky, nhanh (15 phút), bai_tap (BTVN), gon, hoặc tên file .docx"},
          "qtype": {"type": "string", "enum": ["TN", "DS", "DT", "TL"], "description": "Lọc hình thức câu (tùy chọn)"},
@@ -1130,7 +1269,7 @@ TOOLS = [
          "out_dir": {"type": "string", "description": "Thư mục lưu file zip (bắt buộc khi dry_run=false)"},
          "dry_run": {"type": "boolean", "default": True},
          "confirm": {"type": "boolean", "default": False},
-     }, ["exam_name", "course", "duration", "num_questions"])},
+     }, ["exam_name", "course", "duration"])},
     {"name": "preview_exam", "handler": tool_preview_exam,
      "description": "CHỈ ĐỌC. Xem trước các câu sẽ được chọn cho đề theo cấu trúc sections (matrix chương x mức Bloom x số câu, passages; "
                     "mỗi phần lọc được theo qtype và tasks = danh sách mã dạng bài, '' = câu chưa phân loại). "

@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  var _cs = localStorage.getItem("color-scheme");
+  if (_cs === "light" || _cs === "dark") {
+    document.documentElement.dataset.theme = _cs;
+    document.querySelector('meta[name="color-scheme"]').content = _cs;
+  }
+} catch (e) {}
+</script>
+<title>Phòng thi QR — QBank</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f4f6f9;--card:#ffffff;--soft:#f8fafc;--pri:#1d4ed8;--bd:#dbe1ea;
+  --tx:#111827;--tx2:#374151;--mut:#6b7280;--red:#dc2626;--grn:#059669;--amb:#d97706;
+  --sess-on:#eff6ff;--tag-bg:#e5e7eb;
+  --to-bg:#d1fae5;--to-fg:#065f46;--tc-bg:#fee2e2;--tc-fg:#991b1b;
+  --td-bg:#dbeafe;--td-fg:#1e40af;--tw-bg:#fef3c7;--tw-fg:#92400e;
+  accent-color:var(--pri);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b1120;--card:#111827;--soft:#182234;--pri:#3b82f6;--bd:#293548;
+    --tx:#f1f5f9;--tx2:#cbd5e1;--mut:#94a3b8;--red:#ef4444;--grn:#10b981;--amb:#f59e0b;
+    --sess-on:#172554;--tag-bg:#1e293b;
+    --to-bg:#064e3b;--to-fg:#6ee7b7;--tc-bg:#450a0a;--tc-fg:#fca5a5;
+    --td-bg:#172554;--td-fg:#93c5fd;--tw-bg:#451a03;--tw-fg:#fde68a;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0b1120;--card:#111827;--soft:#182234;--pri:#3b82f6;--bd:#293548;
+  --tx:#f1f5f9;--tx2:#cbd5e1;--mut:#94a3b8;--red:#ef4444;--grn:#10b981;--amb:#f59e0b;
+  --sess-on:#172554;--tag-bg:#1e293b;
+  --to-bg:#064e3b;--to-fg:#6ee7b7;--tc-bg:#450a0a;--tc-fg:#fca5a5;
+  --td-bg:#172554;--td-fg:#93c5fd;--tw-bg:#451a03;--tw-fg:#fde68a;
+}
+:root[data-theme="light"]{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--tx);font-size:14px}
+.wrap{max-width:1320px;margin:0 auto;padding:16px;display:grid;grid-template-columns:380px 1fr;gap:16px}
+@media(max-width:960px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:14px}
+h2,h3{margin:0 0 10px}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:4px}
+.field input,.field select,.field textarea{width:100%;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;font-size:13px;font-family:inherit;background:var(--card);color:var(--tx)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{padding:8px 13px;border:0;border-radius:8px;background:var(--pri);color:#fff;font-weight:600;font-size:13px;cursor:pointer}
+.btn:hover{filter:brightness(.94)}
+.btn-out{background:var(--card);color:var(--tx);border:1px solid var(--bd)}
+.btn-red{background:var(--red)}.btn-grn{background:var(--grn)}
+.sess-item{padding:10px;border:1px solid var(--bd);border-radius:10px;margin-bottom:8px;cursor:pointer;background:var(--card)}
+.sess-item.on{border-color:var(--pri);background:var(--sess-on)}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:var(--tag-bg);color:var(--tx2)}
+.tag.open{background:var(--to-bg);color:var(--to-fg)}
+.tag.closed{background:var(--tc-bg);color:var(--tc-fg)}
+.tag.doing{background:var(--td-bg);color:var(--td-fg)}
+.tag.warn{background:var(--tw-bg);color:var(--tw-fg)}
+.qr-box{display:flex;gap:16px;align-items:center;flex-wrap:wrap;background:var(--soft);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--bd);text-align:left}
+th{background:var(--soft);font-weight:700;color:var(--tx2)}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.85);display:none;align-items:center;justify-content:center;z-index:100}
+.modal.on{display:flex}
+.modal-box{background:var(--card);color:var(--tx);border:1px solid var(--bd);padding:28px;border-radius:18px;text-align:center;max-width:460px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="card">
+      <h3>Tạo phòng thi QR mới</h3>
+      <div class="field"><label>Tên phòng thi</label><input id="fTitle" placeholder="VD: Kiểm tra giữa kỳ N5 - Lớp 01"></div>
+      <div class="row" style="margin-bottom:8px;font-size:12px">
+        <label style="display:flex;align-items:center;gap:4px"><input type="radio" name="srcMode" value="quick" checked onchange="toggleSrcMode()"> Chọn nhanh theo Chương</label>
+        <label style="display:flex;align-items:center;gap:4px"><input type="radio" name="srcMode" value="cfg" onchange="toggleSrcMode()"> Cấu hình đề đã lưu</label>
+      </div>
+      <div id="modeQuick">
+        <div class="field" style="margin-bottom:8px">
+          <label>Lọc theo Học phần</label>
+          <select id="qCourse" onchange="fillTextbooks()"></select>
+        </div>
+        <div id="quickParts"></div>
+        <button type="button" class="btn btn-out" id="btnAddPart" onclick="addQuickPart()" style="width:100%;margin-bottom:10px;border-style:dashed">+ Thêm phần (chọn giáo trình / bài / dạng riêng)</button>
+      </div>
+      <div id="modeCfg" style="display:none">
+        <div class="field"><label>Cấu hình đề đã lưu (đã chọn số câu ở tab Xuất đề)</label><select id="fCfg"></select></div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field" style="flex:1;margin:0"><label>Thời gian (phút)</label><input id="fDur" type="number" value="30" min="1" max="240"></div>
+        <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin-top:16px"><input id="fShuf" type="checkbox" checked> Trộn câu & đáp án</label>
+      </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input id="fLobby" type="checkbox" checked> Tạo phòng chờ (Lobby) — SV quét QR trước, GV bấm Bắt đầu</label>
+      </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input id="fStrict" type="checkbox" checked> Phạt điểm &amp; khóa bài nếu thoát cửa sổ 4 lần</label>
+      </div>
+      <div class="field" style="display:flex;align-items:center;gap:8px">
+        <label style="margin:0;flex:1">Thời gian chờ thông báo/tin nhắn (giây)</label>
+        <input id="fGrace" type="number" value="3" min="0" max="30" style="width:72px" title="Trong khoảng thời gian này nếu quay lại ngay sẽ không tính vi phạm; quá thời gian mới tính gian lận (0 = phạt ngay)">
+      </div>
+      <div class="field">
+        <label>Sau khi nộp bài</label>
+        <select id="fShowResult">
+          <option value="none" selected>Ẩn điểm (Mặc định — bảo mật thi thật)</option>
+          <option value="score">Hiện điểm ngay sau khi nộp</option>
+          <option value="detail">Hiện điểm &amp; Đáp án đúng (luyện tập)</option>
+        </select>
+      </div>
+      <details style="margin-bottom:10px">
+        <summary style="cursor:pointer;font-size:12px;color:var(--mut);font-weight:600">Tùy chọn nâng cao (Danh sách lớp / Link Tunnel)</summary>
+        <div style="padding-top:8px">
+          <div class="field">
+            <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input id="fUnlisted" type="checkbox" checked> Cho phép SV ngoài danh sách tự nhập tên</label>
+          </div>
+          <div class="field"><label>Link Tunnel (nếu Wi-Fi trường chặn LAN)</label><input id="fTunnel" placeholder="https://xxxx.trycloudflare.com"></div>
+          <div class="field">
+            <label>Danh sách SV (không bắt buộc — mỗi dòng: MSSV, Họ tên)</label>
+            <input type="file" id="fCsv" accept=".csv,.txt" style="margin-bottom:6px">
+            <textarea id="fRoster" rows="3" placeholder="SV001, Nguyễn Văn A&#10;SV002, Trần Thị B"></textarea>
+          </div>
+        </div>
+      </details>
+      <button class="btn" id="btnCreate" style="width:100%">Tạo phòng thi & Sinh mã QR</button>
+    </div>
+
+    <div class="card">
+      <h3>Danh sách phòng thi</h3>
+      <div id="sessList" style="color:var(--mut)">Đang tải...</div>
+    </div>
+  </div>
+
+  <div>
+    <div id="emptyDetail" class="card" style="text-align:center;padding:48px 20px;color:var(--mut)">
+      Chọn hoặc tạo một phòng thi QR ở cột bên trái để chiếu mã QR và theo dõi sinh viên làm bài.
+    </div>
+    <div id="detailPane" style="display:none">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <h2 id="dTitle" style="margin:0"></h2>
+            <span style="color:var(--mut);font-size:12px" id="dMeta"></span>
+          </div>
+          <div class="row">
+            <button class="btn btn-grn" id="btnStartLobby" style="display:none">▶ Bắt đầu làm bài</button>
+            <button class="btn btn-out" id="btnZoomQr">Phóng to QR</button>
+            <button class="btn btn-out" id="btnToggleStatus">Đóng phòng</button>
+            <button class="btn btn-red" id="btnForceSubmitAll" style="display:none">⏹ Thu bài toàn phòng</button>
+            <button class="btn btn-red" id="btnDelete">Xóa</button>
+          </div>
+        </div>
+        <div class="qr-box">
+          <canvas id="qrCanvas" width="180" height="180" style="background:#fff;padding:6px;border-radius:8px;border:1px solid var(--bd)"></canvas>
+          <div style="flex:1;min-width:240px">
+            <div style="font-size:13px;margin-bottom:4px">Mã phòng: <strong id="dCode" style="font-size:18px;color:var(--pri)"></strong></div>
+            <div style="font-size:12px;color:var(--mut);word-break:break-all;margin-bottom:8px">Link QR: <a id="dUrl" href="#" target="_blank"></a></div>
+            <div class="row" style="margin-bottom:6px">
+              <button class="btn" id="btnAutoTunnel" style="padding:6px 12px;font-size:12px">🌐 Bật link Internet tự động (Miễn phí)</button>
+              <span id="tunnelBadge" style="font-size:12px;color:var(--mut)"></span>
+            </div>
+            <div class="row">
+              <input id="dTunnel" placeholder="Hoặc tự dán link Tunnel (https://...)" style="flex:1;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;font-size:12px">
+              <button class="btn btn-out" id="btnSaveTunnel" style="padding:6px 10px;font-size:12px">Cập nhật link QR</button>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="justify-content:space-between">
+          <div id="dStats" class="row"></div>
+          <div class="row">
+            <button class="btn btn-out" id="btnAddRoster">+ Nhập thêm SV</button>
+            <button class="btn btn-grn" id="btnExpXlsx">Xuất Excel</button>
+            <button class="btn btn-out" id="btnExpCsv">Xuất CSV</button>
+            <button class="btn btn-out" id="btnRecStats" title="Ghi tỷ lệ đúng từng câu vào thống kê QBank">Lưu thống kê QBank</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h3 style="margin:0">Giám sát trực tiếp (Live Monitor)</h3>
+          <span style="font-size:12px;color:var(--mut)" id="liveHint">Tự cập nhật mỗi 2.5s</span>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr><th>Họ và tên</th><th>Trạng thái</th><th>Vi phạm (1-2-3-4)</th><th>Phạt</th><th>Điểm gốc</th><th>Điểm cuối</th><th>Thao tác</th></tr>
+            </thead>
+            <tbody id="stBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="summaryCard" style="display:none">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h3 style="margin:0">Thống kê nhanh &amp; Chữa bài trên lớp</h3>
+          <div id="sumStats" class="row"></div>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr><th>Mã câu</th><th>Nội dung</th><th>Đáp án</th><th>Tỷ lệ đúng</th></tr>
+            </thead>
+            <tbody id="sumBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="qrModal" class="modal" onclick="this.classList.remove('on')">
+  <div class="modal-box" onclick="event.stopPropagation()">
+    <h2 id="mTitle" style="margin-bottom:6px"></h2>
+    <p id="mCode" style="font-size:22px;font-weight:800;color:var(--pri);margin:0 0 6px"></p>
+    <p id="mCount" style="font-size:14px;font-weight:700;color:var(--grn);margin:0 0 10px"></p>
+    <canvas id="qrBig" width="320" height="320"></canvas>
+    <p id="mUrl" style="font-size:12px;color:var(--mut);word-break:break-all;margin:10px 0 14px"></p>
+    <div class="row" style="justify-content:center">
+      <button class="btn btn-grn" id="mBtnStart" style="display:none">▶ Bắt đầu làm bài</button>
+      <button class="btn btn-out" id="mBtnCopy">📋 Copy link</button>
+      <button class="btn btn-out" onclick="document.getElementById('qrModal').classList.remove('on')">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let activeId = null, activeDetail = null, pollTimer = null;
+
+// --- Minimal QR Code Encoder (Byte mode, ECC Level M, Versions 1..10)
+const QR = (() => {
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; EXP[i + 255] = x; LOG[x] = i; x = (x << 1) ^ (x >= 128 ? 0x11d : 0); }
+  const mul = (a, b) => (a && b) ? EXP[LOG[a] + LOG[b]] : 0;
+  function rsGen(deg) {
+    let g = [1];
+    for (let i = 0; i < deg; i++) {
+      const ng = new Array(g.length + 1).fill(0);
+      for (let j = 0; j < g.length; j++) { ng[j] ^= g[j]; ng[j + 1] ^= mul(g[j], EXP[i]); }
+      g = ng;
+    }
+    return g;
+  }
+  function rsRem(data, deg) {
+    const g = rsGen(deg), res = data.concat(new Array(deg).fill(0));
+    for (let i = 0; i < data.length; i++) {
+      const f = res[i];
+      if (f) for (let j = 0; j < g.length; j++) res[i + j] ^= mul(g[j], f);
+    }
+    return res.slice(data.length);
+  }
+  // [version, totalCodewords, eccPerBlock, numBlocks1, dataPerBlock1, numBlocks2, dataPerBlock2] (ECC Level M)
+  const SPEC = [
+    [1,26,10,1,16,0,0],[2,44,16,1,28,0,0],[3,70,26,1,44,0,0],[4,100,18,2,32,0,0],
+    [5,134,24,2,43,0,0],[6,172,16,4,27,0,0],[7,196,18,4,31,0,0],[8,242,22,2,38,2,39],
+    [9,292,22,3,36,2,37],[10,346,26,4,43,1,44]
+  ];
+  const ALIGN = [[],[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50]];
+  function encode(text) {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    const sp = SPEC.find(s => (s[3] * s[4] + s[5] * s[6]) >= bytes.length + (s[0] <= 9 ? 2 : 3));
+    if (!sp) return null;
+    const [ver, , eccLen, b1, d1, b2, d2] = sp;
+    const totalData = b1 * d1 + b2 * d2;
+    const bits = [];
+    const push = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push((v >> i) & 1); };
+    push(4, 4); push(bytes.length, ver <= 9 ? 8 : 16);
+    bytes.forEach(b => push(b, 8));
+    push(0, Math.min(4, totalData * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const pad = [0xec, 0x11];
+    for (let i = 0; bits.length < totalData * 8; i++) push(pad[i % 2], 8);
+    const cw = [];
+    for (let i = 0; i < bits.length; i += 8) cw.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+    const blocks = [], eccs = [];
+    let off = 0;
+    for (let i = 0; i < b1; i++) { const bl = cw.slice(off, off + d1); off += d1; blocks.push(bl); eccs.push(rsRem(bl, eccLen)); }
+    for (let i = 0; i < b2; i++) { const bl = cw.slice(off, off + d2); off += d2; blocks.push(bl); eccs.push(rsRem(bl, eccLen)); }
+    const fin = [];
+    for (let i = 0; i < Math.max(d1, d2); i++) blocks.forEach(bl => { if (i < bl.length) fin.push(bl[i]); });
+    for (let i = 0; i < eccLen; i++) eccs.forEach(ec => fin.push(ec[i]));
+    const sz = ver * 4 + 17;
+    const m = Array.from({ length: sz }, () => new Int8Array(sz).fill(-1));
+    const res = Array.from({ length: sz }, () => new Uint8Array(sz));
+    const setF = (r, c, v) => { if (r >= 0 && r < sz && c >= 0 && c < sz) { m[r][c] = v ? 1 : 0; res[r][c] = 1; } };
+    const finder = (r0, c0) => {
+      for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+        const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const on = inside && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+        setF(r0 + r, c0 + c, on);
+      }
+    };
+    finder(0, 0); finder(0, sz - 7); finder(sz - 7, 0);
+    const ap = ALIGN[ver];
+    for (const r of ap) for (const c of ap) {
+      if (res[r][c]) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++)
+        setF(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+    }
+    for (let i = 8; i < sz - 8; i++) { setF(6, i, i % 2 === 0); setF(i, 6, i % 2 === 0); }
+    setF(sz - 8, 8, 1);
+    for (let i = 0; i < 9; i++) { if (i !== 6) { res[8][i] = 1; res[i][8] = 1; } }
+    for (let i = 0; i < 8; i++) { res[8][sz - 1 - i] = 1; res[sz - 1 - i][8] = 1; }
+    if (ver >= 7) {
+      let vi = ver << 12;
+      for (let i = 0; i < 6; i++) if ((vi >> (17 - i)) & 1) vi ^= 0x1f25 << (5 - i);
+      const vb = (ver << 12) | vi;
+      for (let i = 0; i < 18; i++) {
+        const bit = (vb >> i) & 1;
+        setF(Math.floor(i / 3), sz - 11 + (i % 3), bit);
+        setF(sz - 11 + (i % 3), Math.floor(i / 3), bit);
+      }
+    }
+    const bitStream = [];
+    fin.forEach(b => { for (let i = 7; i >= 0; i--) bitStream.push((b >> i) & 1); });
+    let bi = 0, up = true;
+    for (let col = sz - 1; col > 0; col -= 2) {
+      if (col === 6) col--;
+      for (let i = 0; i < sz; i++) {
+        const r = up ? sz - 1 - i : i;
+        for (const c of [col, col - 1]) {
+          if (!res[r][c]) {
+            const bit = bi < bitStream.length ? bitStream[bi++] : 0;
+            m[r][c] = bit ^ ((r + c) % 2 === 0 ? 1 : 0);
+          }
+        }
+      }
+      up = !up;
+    }
+    // Format info: ECC M (00), Mask 0 (000) -> 0b00000 ^ 0b101010000010010 -> precomputed 0x5412
+    const fmt = 0x5412;
+    for (let i = 0; i < 15; i++) {
+      const bit = (fmt >> (14 - i)) & 1;
+      if (i < 6) m[8][i] = bit;
+      else if (i < 8) m[8][i + 1] = bit;
+      else m[8][sz - 15 + i] = bit;
+      if (i < 8) m[sz - 1 - i][8] = bit;
+      else if (i < 9) m[7][8] = bit;
+      else m[14 - i][8] = bit;
+    }
+    return m;
+  }
+  function draw(canvas, text) {
+    const m = encode(text);
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, w);
+    if (!m) { ctx.fillStyle = "#dc2626"; ctx.fillText("URL quá dài", 10, 30); return; }
+    const pad = 2, sz = m.length + pad * 2, cell = Math.floor(w / sz);
+    const off = Math.floor((w - cell * m.length) / 2);
+    ctx.fillStyle = "#000";
+    for (let r = 0; r < m.length; r++) for (let c = 0; c < m.length; c++) {
+      if (m[r][c] === 1) ctx.fillRect(off + c * cell, off + r * cell, cell, cell);
+    }
+  }
+  return { draw };
+})();
+
+let TREE = { courses: [], textbooks: [], chapters: [] };
+let TASKS_LIST = [];
+
+function toggleSrcMode() {
+  const m = document.querySelector('input[name="srcMode"]:checked').value;
+  $("modeQuick").style.display = m === "quick" ? "block" : "none";
+  $("modeCfg").style.display = m === "cfg" ? "block" : "none";
+}
+
+async function loadTree() {
+  try {
+    TREE = await (await fetch("/api/tree")).json();
+    $("qCourse").innerHTML = `<option value="0">-- Tất cả học phần --</option>` +
+      (TREE.courses || []).map(c => `<option value="${c.id}">${c.name}</option>`).join("");
+    if (!$("quickParts").children.length) addQuickPart();
+    else { fillTextbooks(); document.querySelectorAll(".qpart").forEach(fillPartTasks); }
+  } catch (e) {}
+}
+
+async function fillPartTasks(part) {
+  const tid = Number(part.querySelector(".qp-tb").value || 0);
+  const chIds = [...part.querySelectorAll(".qpart-chs input:checked")].map(i => i.value).join(",");
+  const qt = part.querySelector(".qp-type").value;
+  const box = part.querySelector(".qpart-tasks");
+  const kept = new Set([...box.querySelectorAll("input:checked")].map(i => i.value));
+  try {
+    const qs = new URLSearchParams({ textbook_id: tid || "", chapter_ids: chIds, qtype: qt });
+    const tk = await (await fetch(`/api/tasks?${qs}`)).json();
+    const list = ((tk && tk.tasks) || []).filter(t => t.approved > 0);
+    box.innerHTML = list.length
+      ? list.map(t => `<label style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);font-size:11px;cursor:pointer" title="${t.name}"><input type="checkbox" value="${t.code}" ${kept.has(t.code) ? "checked" : ""}>${t.name} (${t.approved})</label>`).join("")
+      : `<span style="font-size:11px;color:var(--mut)">Không có dạng bài phù hợp trong lựa chọn này</span>`;
+  } catch (e) {}
+}
+
+function getFilteredTextbooks() {
+  const cid = Number($("qCourse").value || 0);
+  return (TREE.textbooks || []).filter(t => !cid || (t.course_ids || []).includes(cid) || t.course_id === cid);
+}
+
+function fillPartChapters(part) {
+  const tid = Number(part.querySelector(".qp-tb").value || 0);
+  const chs = (TREE.chapters || []).filter(ch => !tid || ch.textbook_id === tid);
+  const box = part.querySelector(".qpart-chs");
+  const kept = new Set([...box.querySelectorAll("input:checked")].map(i => Number(i.value)));
+  box.innerHTML = chs.length
+    ? chs.map(ch => `<label style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);font-size:11px;cursor:pointer"><input type="checkbox" value="${ch.id}" onchange="fillPartTasks(this.closest('.qpart'))" ${kept.has(ch.id) ? "checked" : ""}>${ch.code} (${ch.count || 0})</label>`).join("")
+    : `<span style="font-size:11px;color:var(--mut)">Chưa có bài nào</span>`;
+  fillPartTasks(part);
+}
+
+function fillTextbooks() {
+  const tbs = getFilteredTextbooks();
+  document.querySelectorAll(".qpart").forEach(part => {
+    const sel = part.querySelector(".qp-tb");
+    const prev = sel.value;
+    sel.innerHTML = tbs.map(t => `<option value="${t.id}">${t.name}</option>`).join("");
+    if (prev && tbs.some(t => String(t.id) === prev)) sel.value = prev;
+    fillPartChapters(part);
+  });
+}
+
+function addQuickPart() {
+  const idx = $("quickParts").children.length + 1;
+  const tbs = getFilteredTextbooks();
+  const div = document.createElement("div");
+  div.className = "qpart";
+  div.style.cssText = "border:1px solid var(--bd);border-radius:10px;padding:10px;margin-bottom:8px;background:var(--soft)";
+  div.innerHTML = `
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <input class="qp-title" value="Phần ${idx}" placeholder="Tên phần" style="flex:1;padding:5px 8px;border:1px solid var(--bd);border-radius:6px;font-size:12px;font-weight:600">
+      <button type="button" class="btn btn-out qp-del" style="padding:4px 8px;font-size:11px;color:var(--red)" onclick="removeQuickPart(this)">✕</button>
+    </div>
+    <div class="field" style="margin-bottom:6px">
+      <label>Giáo trình</label>
+      <select class="qp-tb" onchange="fillPartChapters(this.closest('.qpart'))">${tbs.map(t => `<option value="${t.id}">${t.name}</option>`).join("")}</select>
+    </div>
+    <div style="font-size:11px;color:var(--tx2);margin-bottom:4px">Chọn bài (bỏ trống = cả giáo trình này):</div>
+    <div class="qpart-chs" style="display:flex;flex-wrap:wrap;gap:4px;max-height:84px;overflow-y:auto;margin-bottom:8px"></div>
+    <div class="row" style="margin-bottom:6px">
+      <div class="field" style="flex:1;margin:0"><label>Số câu/SV</label><input class="qp-num" type="number" value="10" min="1" max="100"></div>
+      <div class="field" style="flex:1;margin:0"><label>Dạng câu</label>
+        <select class="qp-type" onchange="fillPartTasks(this.closest('.qpart'))"><option value="">Tất cả dạng</option><option value="TN">Trắc nghiệm (TN)</option><option value="DS">Đúng/Sai (DS)</option><option value="DT">Điền từ (DT)</option></select>
+      </div>
+    </div>
+    <div style="font-size:11px;color:var(--tx2);margin-bottom:4px">Dạng bài (bỏ trống = mọi dạng bài):</div>
+    <div class="qpart-tasks" style="display:flex;flex-wrap:wrap;gap:4px;max-height:90px;overflow-y:auto"></div>`;
+  $("quickParts").appendChild(div);
+  fillPartChapters(div);
+  fillPartTasks(div);
+}
+
+function removeQuickPart(btn) {
+  if ($("quickParts").children.length <= 1) return alert("Cần ít nhất 1 phần câu hỏi");
+  btn.closest(".qpart").remove();
+}
+
+async function loadConfigs() {
+  const r = await fetch("/api/configs");
+  const list = await r.json();
+  const sel = $("fCfg");
+  sel.innerHTML = list.length
+    ? list.map(c => {
+        const secs = (c.config && c.config.sections) || [];
+        const nq = secs.reduce((s, x) => s + (x.matrix || []).reduce((a, b) => a + (+b.n || 0), 0) + (x.passages || []).reduce((a, b) => a + (+b.n || 0), 0), 0);
+        return `<option value="${c.id}">${c.name}${nq ? " (" + nq + " câu/đoạn)" : " (chưa chọn số câu)"}</option>`;
+      }).join("")
+    : `<option value="">(Chưa có cấu hình — hãy lưu ở tab Xuất đề)</option>`;
+}
+
+$("fCsv").onchange = async e => {
+  const f = e.target.files[0];
+  if (f) $("fRoster").value = await f.text();
+};
+
+$("btnCreate").onclick = async () => {
+  const title = $("fTitle").value.trim();
+  if (!title) return alert("Nhập tên phòng thi");
+  const mode = document.querySelector('input[name="srcMode"]:checked').value;
+  const payload = {
+    title, duration_min: Number($("fDur").value || 30),
+    shuffle: $("fShuf").checked, allow_unlisted: $("fUnlisted").checked,
+    use_lobby: $("fLobby").checked,
+    strict_cheat: $("fStrict").checked,
+    blur_grace_sec: Number($("fGrace").value || 0),
+    show_result: $("fShowResult").value,
+    tunnel_url: $("fTunnel").value.trim(), text: $("fRoster").value
+  };
+  if (mode === "quick") {
+    payload.quick = [...document.querySelectorAll(".qpart")].map(p => ({
+      title: p.querySelector(".qp-title").value.trim(),
+      course_id: Number($("qCourse").value || 0),
+      textbook_id: Number(p.querySelector(".qp-tb").value || 0),
+      chapter_ids: [...p.querySelectorAll(".qpart-chs input:checked")].map(i => Number(i.value)),
+      num_questions: Number(p.querySelector(".qp-num").value || 10),
+      qtype: p.querySelector(".qp-type").value,
+      tasks: [...p.querySelectorAll(".qpart-tasks input:checked")].map(i => i.value)
+    }));
+  } else {
+    const cfgId = $("fCfg").value;
+    if (!cfgId) return alert("Hãy chọn cấu hình đề đã lưu");
+    payload.config_id = Number(cfgId);
+  }
+  const r = await fetch("/api/qr-sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error || "Lỗi tạo phòng");
+  $("fTitle").value = "";
+  await loadSessions();
+  selectSession(d.id);
+};
+
+async function loadSessions() {
+  const r = await fetch("/api/qr-sessions");
+  const d = await r.json();
+  const box = $("sessList");
+  if (!d.sessions.length) { box.textContent = "Chưa có phòng thi nào."; return; }
+  box.innerHTML = d.sessions.map(s => {
+    const stTxt = s.status === "waiting" ? "Phòng chờ" : s.status === "open" ? "Đang mở" : "Đã đóng";
+    const stCls = s.status === "waiting" ? "warn" : s.status;
+    return `
+    <div class="sess-item ${s.id === activeId ? "on" : ""}" onclick="selectSession(${s.id})">
+      <div class="row" style="justify-content:space-between">
+        <strong>${s.title}</strong>
+        <span class="tag ${stCls}">${stTxt}</span>
+      </div>
+      <div style="font-size:12px;color:var(--mut);margin-top:4px">
+        Mã: <b>${s.code}</b> · ${s.duration_min}p · Chờ: ${s.waiting_count || 0} · Đang làm: ${s.doing_count} · Đã nộp: ${s.submitted_count}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function selectSession(id) {
+  activeId = id;
+  clearInterval(pollTimer);
+  await refreshDetail();
+  pollTimer = setInterval(refreshDetail, 2500);
+  loadSessions();
+}
+
+async function refreshDetail() {
+  if (!activeId) return;
+  const r = await fetch(`/api/qr-sessions/${activeId}`);
+  if (!r.ok) return;
+  const d = await r.json();
+  activeDetail = d;
+  const s = d.session;
+  $("emptyDetail").style.display = "none";
+  $("detailPane").style.display = "block";
+  $("dTitle").textContent = s.title;
+  const stMap = { waiting: "Phòng chờ (chưa bắt đầu)", open: "Đang mở", closed: "Đã đóng" };
+  $("dMeta").textContent = `${s.duration_min} phút · ${stMap[s.status] || s.status}`;
+  $("dCode").textContent = s.code;
+  $("dUrl").textContent = s.join_url;
+  $("dUrl").href = s.join_url;
+  if (document.activeElement !== $("dTunnel")) $("dTunnel").value = s.tunnel_url || "";
+  $("btnStartLobby").style.display = s.status === "waiting" ? "inline-block" : "none";
+  $("btnForceSubmitAll").style.display = s.status === "open" ? "inline-block" : "none";
+  $("btnToggleStatus").textContent = s.status === "closed" ? "Mở lại phòng" : "Đóng phòng";
+  QR.draw($("qrCanvas"), s.join_url);
+
+  const st = d.students || [];
+  const waiting = st.filter(x => x.status === "waiting").length;
+  const doing = st.filter(x => x.status === "doing").length;
+  const sub = st.filter(x => x.status === "submitted" || x.status === "locked_cheat").length;
+  const viol = st.filter(x => x.violation_count > 0).length;
+  $("dStats").innerHTML = `
+    <span class="tag">Tổng: ${st.length}</span>
+    ${waiting ? `<span class="tag warn">Phòng chờ: ${waiting}</span>` : ""}
+    <span class="tag doing">Đang làm: ${doing}</span>
+    <span class="tag open">Đã nộp: ${sub}</span>
+    <span class="tag warn">Vi phạm: ${viol}</span>`;
+
+  const joinedCnt = waiting + doing + sub;
+  if ($("qrModal").classList.contains("on")) {
+    $("mCount").textContent = s.status === "waiting" ? `Đã vào phòng chờ: ${waiting} sinh viên` : `Đã tham gia: ${joinedCnt} sinh viên`;
+    $("mBtnStart").style.display = s.status === "waiting" ? "inline-block" : "none";
+  }
+
+  const stLabel = { not_joined: ["Chưa vào", ""], waiting: ["Phòng chờ", "warn"], doing: ["Đang làm", "doing"], submitted: ["Đã nộp", "open"], locked_cheat: ["Khóa (0đ)", "closed"] };
+  $("stBody").innerHTML = st.length ? st.map(x => {
+    const [lb, cls] = stLabel[x.status] || [x.status, ""];
+    const logHint = (x.logs && x.logs.length) ? ` title="${x.logs.map(l => l.created_at.slice(11) + ' ' + l.event_type).join('\n')}"` : "";
+    let acts = "";
+    if (x.violation_count > 0 || x.status === "locked_cheat") {
+      acts += `<button class="btn btn-out" style="padding:3px 7px;font-size:11px;margin-right:4px" onclick="attemptAction('${x.student_code}','reset_viol')">Reset VP</button>`;
+    }
+    if (x.status === "doing") {
+      acts += `<button class="btn btn-out" style="padding:3px 7px;font-size:11px" onclick="attemptAction('${x.student_code}','add_time',5)">+5p</button>`;
+    }
+    return `<tr>
+      <td><b>${x.student_name || x.student_code}</b></td>
+      <td><span class="tag ${cls}">${lb}</span></td>
+      <td${logHint}>${x.violation_count}/4 ${x.violation_count ? "⚠️" : ""}</td>
+      <td>${x.penalty_pct ? "-" + x.penalty_pct + "%" : "0%"}</td>
+      <td>${x.raw_score}/${x.max_score || "-"}</td>
+      <td><b>${x.final_score}</b></td>
+      <td>${acts || "-"}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--mut)">Chưa có sinh viên nào check-in.</td></tr>`;
+
+  const sum = d.summary || {};
+  if (sum.submitted_total > 0) {
+    $("summaryCard").style.display = "block";
+    $("sumStats").innerHTML = `
+      <span class="tag open">Đã nộp: ${sum.submitted_total}</span>
+      <span class="tag doing">TB: ${sum.avg_score}</span>
+      <span class="tag">Cao nhất: ${sum.max_achieved}</span>
+      <span class="tag warn">Thấp nhất: ${sum.min_achieved}</span>`;
+    const hq = sum.hardest_questions || [];
+    $("sumBody").innerHTML = hq.length ? hq.map(q => `<tr>
+      <td><b>${q.code || "-"}</b></td>
+      <td style="max-width:360px">${String(q.content || "").slice(0, 120)}</td>
+      <td><b>${q.answer}</b></td>
+      <td><span class="tag ${q.rate_pct < 50 ? "closed" : q.rate_pct < 75 ? "warn" : "open"}">${q.ok}/${q.total} (${q.rate_pct}%)</span></td>
+    </tr>`).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--mut)">Chưa có dữ liệu câu hỏi.</td></tr>`;
+  } else {
+    $("summaryCard").style.display = "none";
+  }
+}
+
+$("btnZoomQr").onclick = () => {
+  if (!activeDetail) return;
+  const s = activeDetail.session;
+  const st = activeDetail.students || [];
+  const waiting = st.filter(x => x.status === "waiting").length;
+  const joined = st.filter(x => x.status !== "not_joined").length;
+  $("mTitle").textContent = s.title;
+  $("mCode").textContent = `Mã phòng: ${s.code}`;
+  $("mCount").textContent = s.status === "waiting" ? `Đã vào phòng chờ: ${waiting} sinh viên` : `Đã tham gia: ${joined} sinh viên`;
+  $("mBtnStart").style.display = s.status === "waiting" ? "inline-block" : "none";
+  $("mUrl").textContent = s.join_url;
+  QR.draw($("qrBig"), s.join_url);
+  $("qrModal").classList.add("on");
+};
+$("mBtnStart").onclick = async () => {
+  await $("btnStartLobby").onclick();
+  $("qrModal").classList.remove("on");
+};
+$("mBtnCopy").onclick = async () => {
+  if (!activeDetail) return;
+  try {
+    await navigator.clipboard.writeText(activeDetail.session.join_url);
+    $("mBtnCopy").textContent = "✓ Đã copy";
+    setTimeout(() => { $("mBtnCopy").textContent = "📋 Copy link"; }, 1500);
+  } catch (e) { prompt("Copy link phòng thi:", activeDetail.session.join_url); }
+};
+
+$("btnSaveTunnel").onclick = async () => {
+  await fetch(`/api/qr-sessions/${activeId}/update`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tunnel_url: $("dTunnel").value.trim() })
+  });
+  refreshDetail();
+};
+
+$("btnStartLobby").onclick = async () => {
+  await fetch(`/api/qr-sessions/${activeId}/update`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open" })
+  });
+  refreshDetail();
+  loadSessions();
+};
+
+$("btnForceSubmitAll").onclick = async () => {
+  if (!confirm("Thu bài ngay tất cả sinh viên đang làm và đóng phòng thi?")) return;
+  const r = await fetch(`/api/qr-sessions/${activeId}/force-submit-all`, { method: "POST", body: "{}" });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error || "Lỗi thu bài");
+  refreshDetail();
+  loadSessions();
+};
+
+async function attemptAction(studentCode, action, minutes = 5) {
+  const r = await fetch(`/api/qr-sessions/${activeId}/attempt-action`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ student_code: studentCode, action, minutes })
+  });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error || "Thao tác thất bại");
+  refreshDetail();
+}
+
+$("btnToggleStatus").onclick = async () => {
+  const next = activeDetail.session.status === "closed" ? "open" : "closed";
+  await fetch(`/api/qr-sessions/${activeId}/update`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: next })
+  });
+  refreshDetail();
+  loadSessions();
+};
+
+$("btnDelete").onclick = async () => {
+  if (!confirm("Xóa phòng thi này và toàn bộ bài làm bên trong?")) return;
+  await fetch(`/api/qr-sessions/${activeId}`, { method: "DELETE" });
+  activeId = null;
+  clearInterval(pollTimer);
+  $("detailPane").style.display = "none";
+  $("emptyDetail").style.display = "block";
+  loadSessions();
+};
+
+$("btnAddRoster").onclick = async () => {
+  const txt = prompt("Nhập thêm danh sách SV (mỗi dòng: MSSV, Họ tên):");
+  if (!txt) return;
+  const r = await fetch(`/api/qr-sessions/${activeId}/roster`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: txt })
+  });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error);
+  refreshDetail();
+};
+
+$("btnExpXlsx").onclick = () => location.href = `/api/qr-sessions/${activeId}/export?fmt=xlsx`;
+$("btnExpCsv").onclick = () => location.href = `/api/qr-sessions/${activeId}/export?fmt=csv`;
+$("btnRecStats").onclick = async () => {
+  const r = await fetch(`/api/qr-sessions/${activeId}/record-stats`, { method: "POST", body: "{}" });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error);
+  alert(`Đã lưu thống kê ${d.added} câu hỏi vào QBank!`);
+};
+
+async function refreshTunnelStatus() {
+  try {
+    const r = await fetch("/api/qr-tunnel/status");
+    const d = await r.json();
+    const btn = $("btnAutoTunnel");
+    if (d.running) {
+      btn.textContent = "⏹ Tắt link Internet";
+      btn.className = "btn btn-red";
+      $("tunnelBadge").textContent = "Đang phát qua Internet";
+    } else {
+      btn.textContent = "🌐 Bật link Internet tự động (Miễn phí)";
+      btn.className = "btn";
+      $("tunnelBadge").textContent = "Đang dùng mạng LAN";
+    }
+    btn.dataset.running = d.running ? "1" : "0";
+  } catch (e) {}
+}
+
+$("btnAutoTunnel").onclick = async () => {
+  const btn = $("btnAutoTunnel");
+  const isRunning = btn.dataset.running === "1";
+  btn.disabled = true;
+  if (!isRunning) {
+    $("tunnelBadge").textContent = "Đang kết nối Cloudflare (lần đầu tải ~10-20s)...";
+    try {
+      const r = await fetch("/api/qr-tunnel/start", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: activeId })
+      });
+      const d = await r.json();
+      if (!r.ok) alert(d.error || "Không bật được link Internet");
+    } catch (e) { alert("Lỗi kết nối máy chủ"); }
+  } else {
+    await fetch("/api/qr-tunnel/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: activeId })
+    });
+  }
+  btn.disabled = false;
+  await refreshTunnelStatus();
+  await refreshDetail();
+};
+
+window.qbankRefresh = () => { loadTree(); loadConfigs(); loadSessions(); refreshTunnelStatus(); };
+loadTree();
+loadConfigs();
+loadSessions();
+refreshTunnelStatus();
+</script>
+</body>
+</html>

@@ -57,9 +57,9 @@ def mcp_paths(src):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("/api/")                 and id(node) not in inside:
             paths.add(node.value)
         elif isinstance(node, ast.JoinedStr):
-            head = "".join(v.value for v in node.values if isinstance(v, ast.Constant))
+            head = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
             if head.startswith("/api/"):
-                paths.add(head.split("{")[0] + "{}")
+                paths.add(head)
     return paths
 
 
