@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import app  # noqa: E402
+import tunnel  # noqa: E402
 import db  # noqa: E402
 import runtime  # noqa: E402
 
@@ -183,8 +184,8 @@ def test_qr_tunnel_start_stop(qr_db, monkeypatch):
         def wait(self, timeout=None):
             self._alive = False
 
-    monkeypatch.setattr(app, "ensure_cloudflared", lambda: "cloudflared.exe")
-    monkeypatch.setattr(app.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(tunnel, "ensure_cloudflared", lambda: "cloudflared.exe")
+    monkeypatch.setattr(tunnel.subprocess, "Popen", lambda *a, **kw: FakeProc())
 
     st = app.qr_tunnel_start(sid)
     assert st["running"] is True

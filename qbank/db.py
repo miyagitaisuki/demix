@@ -151,7 +151,7 @@ def q(sql, args=(), fetch=False):
         return rows
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['CHAPTER_LABEL', 'PRIMARY_COURSE', 'QUESTION_SQL', 'backup_before_migration', 'ensure_column', 'migrate_if_needed', 'migrate_passages', 'migrate_textbook_links', 'q']  # R3a: chỉ tên do module định nghĩa (không re-export import)
 
 
 # --- hằng SQL dùng chung (chuyển từ app.py để phá chu trình, R3a bước 4) ---

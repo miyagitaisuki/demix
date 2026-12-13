@@ -482,4 +482,4 @@ def _norm_ds(val):
     return s
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['DUP_IGNORE', 'SIMILAR_THRESHOLD', 'SPEAKER_LINE', 'TEXTTS_ENGINES', '_AMBIGUOUS_PRONOUNS', '_COMMON_NAME_KANJI', '_FORBIDDEN_LINGUISTIC_TERMS', '_N5_OVERLEVEL_HINTS', '_clean_scope', '_cumulative_scope', '_norm_ds', '_norm_dt', '_parse_scope', 'check_candidates', 'check_duplicate', 'clean_question', 'dup_index', 'dup_key', 'is_dialogue', 'norm_media', 'norm_tags', 'norm_tts', 'normalize_ds', 'similar_pairs', 'similar_passage', 'tags_list', 'validate_question_rules']  # R3a: chỉ tên do module định nghĩa (không re-export import)

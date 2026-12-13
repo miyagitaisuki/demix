@@ -771,4 +771,4 @@ def make_sample_templates():
     d.save(os.path.join(runtime.TPL_DIR, "mau_gon.docx"))
 
 
-__all__ = [n for n in dir() if not n.startswith("__")]  # R3a: giữ cả helper _* cho facade
+__all__ = ['EXPORT_HEADERS', 'IMPORT_EXAMPLES', 'IMPORT_HEADERS', 'RUBY_RE', 'TAG_OR_RUBY_RE', '_add_ruby', '_all_paragraphs', '_app', '_auto_plain', '_every_paragraph', '_get_kakasi', '_plain_header', '_set_borders', '_set_text', '_wrun', 'add_option', 'add_rich', 'answer_text', 'auto_ruby', 'clo_lines', 'emit_heading_list', 'emit_media', 'emit_options', 'emit_passage', 'emit_question', 'export_questions_csv', 'export_row', 'fill_placeholders', 'fmt_points', 'make_import_template', 'make_import_template_csv', 'make_mc_template', 'make_official_templates', 'make_part_import_template', 'make_sample_templates', 'meta_values', 'parse_rich_segments', 'question_lines', 'render_docx', 'render_key', 'render_key_doc', 'rubric_lines', 'rubric_table', 'update_question']  # R3a: chỉ tên do module định nghĩa (không re-export import)
