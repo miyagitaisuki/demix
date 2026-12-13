@@ -1,0 +1,42 @@
+name: QBank pytest (nhẹ)
+
+on:
+  push:
+    paths:
+      - "tools/**"
+      - "qbank/tests/**"
+      - ".github/workflows/qbank-pytest.yml"
+  pull_request:
+    paths:
+      - "tools/**"
+      - "qbank/tests/**"
+      - ".github/workflows/qbank-pytest.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pytest-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cài thư viện
+        run: python -m pip install --upgrade pip pytest python-docx pykakasi openpyxl numpy pypdf
+
+      - name: pytest qbank
+        working-directory: qbank
+        run: python -m pytest tests -q
+
+      - name: pytest tools/n2_ingest
+        run: python -m pytest tools/n2_ingest/tests -q
+
+      - name: check_db_sync + check_mcp_sync
+        working-directory: qbank
+        run: |
+          python tools/check_db_sync.py
+          python tools/check_mcp_sync.py
