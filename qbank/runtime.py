@@ -21,6 +21,8 @@ TPL_DIR = os.path.join(DATA_DIR, "templates")
 MEDIA_DIR = os.path.join(DATA_DIR, "data", "media")
 STATIC = os.path.join(RES_DIR, "static")
 
+PORT = int(os.environ.get("QBANK_PORT", "8765"))  # R3b: cổng HTTP (chuyển từ app.py)
+
 
 def reset(data_dir: str | None = None, res_dir: str | None = None) -> None:
     """Đặt lại gốc dữ liệu/tài nguyên (test và chạy portable)."""
