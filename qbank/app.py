@@ -62,6 +62,7 @@ MEDIA_NAME = re.compile(r"[a-f0-9]{32}\.(png|jpe?g|gif|webp|mp3|wav|ogg|m4a)")
 BLOOM = {1: "Biết", 2: "Hiểu", 3: "Vận dụng", 4: "Phân tích", 5: "Đánh giá"}
 LETTERS = "ABCDEFGHIJKL"  # tối đa 12 phương án (nối tiêu đề); TN thường vẫn tối đa 8
 QTYPES = ("TN", "DS", "DT", "TL")  # trắc nghiệm, đúng/sai, điền từ, tự luận
+JLPT_LEVELS = ("N5", "N4", "N3", "N2", "N1")  # R2: phân loại JLPT trên câu hỏi (rỗng = chưa phân loại)
 # Câu TN có thẻ "TFNG" là dạng Đúng / Sai / Không có thông tin (IELTS Reading), dùng phương án cố định
 TFNG_TAG = ",tfng,"
 TFNG_OPTIONS = ("正（真）", "誤（偽）", "情報なし（書かれていない）")
@@ -1179,6 +1180,10 @@ def clean_question(data):
     tags_norm = norm_tags(data.get("tags", ""))
     passage = str(data.get("passage", "")).strip()
     media = norm_media(data.get("media") or [])
+    jlpt_level = str(data.get("jlpt_level") or "").strip().upper()
+    if jlpt_level and jlpt_level not in JLPT_LEVELS:
+        raise ValueError("JLPT phải là N5, N4, N3, N2, N1 hoặc để trống")
+    section = str(data.get("section") or "").strip().lower()[:32]
     task = resolve_task(data.get("task"))
     if not task:  # chưa chọn dạng bài: đoán từ câu lệnh, phương án, đoạn văn, giáo trình
         tb = q("SELECT t.name FROM chapters ch JOIN textbooks t ON t.id = ch.textbook_id WHERE ch.id=?", (chapter_id,), True)
@@ -1254,11 +1259,12 @@ def clean_question(data):
     return dict(chapter_id=chapter_id, bloom=bloom, qtype=qtype, content=content,
                 options=json.dumps(options, ensure_ascii=False), answer=answer, solution=solution,
                 transcript=transcript, translation=translation, passage=passage, points=points, clo=clo, tags=tags, media=json.dumps(media, ensure_ascii=False),
-                status=status, rubric=json.dumps(rubric, ensure_ascii=False), word_limit=word_limit, task=task)
+                status=status, rubric=json.dumps(rubric, ensure_ascii=False), word_limit=word_limit, task=task,
+                jlpt_level=jlpt_level, section=section)
 
 
-INSERT_Q = """INSERT INTO questions(code,chapter_id,bloom,qtype,content,options,answer,solution,transcript,translation,passage,passage_id,points,clo,tags,media,status,rubric,word_limit,task)
-              VALUES(:code,:chapter_id,:bloom,:qtype,:content,:options,:answer,:solution,:transcript,:translation,:passage,:passage_id,:points,:clo,:tags,:media,:status,:rubric,:word_limit,:task)"""
+INSERT_Q = """INSERT INTO questions(code,chapter_id,bloom,qtype,content,options,answer,solution,transcript,translation,passage,passage_id,points,clo,tags,media,status,rubric,word_limit,task,jlpt_level,section)
+              VALUES(:code,:chapter_id,:bloom,:qtype,:content,:options,:answer,:solution,:transcript,:translation,:passage,:passage_id,:points,:clo,:tags,:media,:status,:rubric,:word_limit,:task,:jlpt_level,:section)"""
 
 
 def row_to_api(r):
@@ -1449,6 +1455,8 @@ IMPORT_COLUMNS = {
     "status": ["trạng thái", "trang thai", "status"],
     "ma_cau": ["mã câu", "ma cau"],
     "dang_bai": ["dạng bài", "dang bai", "task"],
+    "jlpt": ["jlpt", "jlpt level", "trình độ jlpt", "trinh do jlpt", "cấp độ jlpt", "cap do jlpt"],
+    "section": ["phần thi", "phan thi", "section", "kỹ năng thi", "ky nang thi"],
 }
 IMPORT_REQUIRED = ("ma", "noi_dung", "dap_an", "loai", "muc")
 
@@ -1679,6 +1687,8 @@ def parse_rows(tables, textbook_id, dry_run=False, docx=True):
                     "tags": get("tags"),
                     "word_limit": get("so_tu"),  # điền từ: số từ tối đa, để trống = không giới hạn
                     "task": get("dang_bai"),  # mã hoặc tên dạng bài; để trống = tự nhận dạng
+                    "jlpt_level": get("jlpt"),  # R2: N5..N1, để trống nếu chưa phân loại
+                    "section": get("section"),  # R2: moji/goi/dokkai/choukai...
                     "status": STATUS_IMPORT.get(get("status").strip().lower(), ""),
                 })
                 qcode = get("ma_cau")
@@ -2552,41 +2562,41 @@ def make_official_templates():
     d.save(os.path.join(TPL_DIR, "dap_an_chuan.docx"))
 
 
-IMPORT_HEADERS = ["Mã chương", "Nội dung", "Đáp án", "Loại", "Mức", "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài"]
+IMPORT_HEADERS = ["Mã chương", "Nội dung", "Đáp án", "Loại", "Mức", "Đoạn văn", "Lời giải", "Transcript", "Dịch", "CLO", "Thẻ", "Số từ", "Dạng bài", "JLPT", "Phần thi"]
 IMPORT_EXAMPLES = [
-    ("B01", "{試験|しけん}の{結果|けっか}が悪かった。\nA. おけばよかった\nB. おくべきだ", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-chon"),
-    ("B01", "「インターンシップを通して」と同じ意味はどれですか。\nA. 間に\nB. おかげで", "B", "TN", "2", "私は先月、インターンシップに参加しました。", "", "", "", "CLO1", "", "", "doc-noidung"),
-    ("B01", "Câu đúng/sai:\na) 私は学生です。\nb) 本を読むです。", "ĐS", "DS", "2", "", "", "", "", "CLO1", "", "", "np-dungsai"),
-    ("B01", "Thư viện được xây dựng năm 1990.", "A", "TN", "2", "Thư viện trường được xây dựng năm 1990 và mở rộng năm 2015.", "", "", "", "CLO2", "tfng", "", "doc-tfng"),
-    ("B01", "Đoạn 1\nA. Lợi ích của thư viện\nB. Lịch sử xây dựng\nC. Cách mượn sách", "A", "TN", "2", "Đoạn 1: Nhiều sinh viên chọn học ở thư viện vì yên tĩnh.\nĐoạn 2: Thư viện có nhiều sách mới.", "", "", "", "CLO2", "noitieude", "", "doc-tieude"),
-    ("B02", "Vị trí 1 trên sơ đồ tim", "động mạch chủ", "DT", "1", "", "", "", "", "CLO1", "ghinhan", "", "doc-ghinhan"),
-    ("B02", "Thư viện có ___ tầng.", "ba|3", "DT", "1", "", "", "", "", "CLO1", "", "2", "doc-dien"),
-    ("B02", "女{おんな}の人{ひと}は これから どこへ 行{い}きますか。\nA. 1かい\nB. 2かい\nC. 3かい\nD. 4かい", "B", "TN", "1", "", "くつうりば = quầy giày dép", "[3] デパートで 女{おんな}の人{ひと}と 店員{てんいん}が はなしています。\n[1] すみません、くつうりばは どこですか。\n[2] 2階{かい}に なりました。", "[3] Ở cửa hàng, người phụ nữ và nhân viên đang nói chuyện.\n[1] Xin lỗi, quầy giày ở đâu?\n[2] Đã chuyển xuống tầng 2.", "CLO1", "", "", "nghe-kadai"),
-    ("B02", "A: どこへ行きますか。\nB: 駅へ行きます。\n\nこの会話の続きを書いてください。", "", "TL", "3", "", "会話の内容と文法の正確さ", "", "", "CLO3", "", "", "viet-traloi"),
-    ("B03", "「図書館」の読み方はどれですか。\nA. としょうかん\nB. としょかん", "B", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-doc"),
-    ("B03", "「学校」を漢字で書くと？\nA. 学校\nB. 学交", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-viet"),
-    ("B03", "雨が降ったので、ピクニックは___ことになった。\nA. 中止する\nB. 歓迎する", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-ngucanh"),
-    ("B03", "「急ぐ」と最も近い意味はどれですか。\nA. 走る\nB. 休む", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-dongnghia"),
-    ("B03", "Câu dùng từ đúng:\nA. 服を洗濯します。\nB. 本を洗濯します。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-cachdung"),
-    ("B03", "Ghép 「先」 với một chữ để tạo từ có nghĩa 「giáo viên」:\n先___\nA. 生\nB. 客", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-taotu"),
-    ("B03", "私は{学校|がっこう}___行きます。\nA. に\nB. を", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-trotu"),
-    ("B03", "「〜ことにする」の意味はどれですか。\nA. quyết định làm gì\nB. đã làm xong", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "np-ynghia"),
-    ("B03", "Sắp xếp thành câu đúng:\nA. 学校に 私は 毎日 行きます\nB. 私は 毎日 学校に 行きます", "B", "TN", "2", "", "", "", "", "CLO1", "", "", "np-sapxep"),
-    ("B03", "Trong đoạn văn, 「ので」 biểu thị điều gì?\nA. Lý do / nguyên nhân\nB. Sự tương phản", "A", "TN", "2", "雨が降ったので、試合は中止になりました。", "", "", "", "CLO2", "", "", "np-doanvan"),
-    ("B03", "Câu nào có lỗi sai?\nA. 昨日、映画を見ました。\nB. 先週、図書館に行きました。\nC. 明日、雨を降りました。", "C", "TN", "2", "", "", "", "", "CLO1", "", "", "np-timloi"),
-    ("B03", "Chọn câu đáp phù hợp cho lời nói: 今日はとても暑いですね。\nA. はい、本当に暑いですね。\nB. 私は学生です。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "ht-dap"),
-    ("B03", "Thư viện mở cửa mấy giờ?\nA. 9 giờ đến 17 giờ\nB. 10 giờ đến 18 giờ", "A", "TN", "2", "図書館は月曜日が休みです。開館時間は9時から17時までです。", "", "", "", "CLO2", "", "", "doc-thongtin"),
-    ("B03", "Điểm chung của hai bài đọc là gì?\nA. Cả hai đều nói về giao thông công cộng\nB. Cả hai đều nói về giá vé", "A", "TN", "3", "Bài 1: Tàu điện giúp tiết kiệm thời gian.\nBài 2: Tàu điện thường đông người vào giờ cao điểm.", "", "", "", "CLO2", "", "", "doc-tonghop"),
-    ("B03", "Luận điểm chính của tác giả là gì?\nA. Đọc sách mỗi ngày giúp suy nghĩ sâu hơn\nB. Sách giấy đang biến mất", "A", "TN", "3", "Tác giả cho rằng việc đọc sách mỗi ngày giúp con người suy nghĩ sâu hơn.", "", "", "", "CLO2", "", "", "doc-chutruong"),
-    ("B03", "Đúng/sai theo bài đọc:\na) Trường có 500 sinh viên.\nb) Trường có 300 sinh viên học tiếng Nhật.", "ĐS", "DS", "2", "Trường có 500 sinh viên, trong đó 200 sinh viên học tiếng Nhật.", "", "", "", "CLO2", "", "", "doc-dungsai"),
-    ("B03", "Người nghe cần làm gì?\nA. Đến ga lúc 10 giờ\nB. Mang theo hộ chiếu", "A", "TN", "2", "", "", "[1] 明日、何時に駅前に集合しますか。\n[2] 10時に来てください。", "[1] Ngày mai mấy giờ tập trung ở trước ga?\n[2] Hãy đến lúc 10 giờ.", "CLO2", "", "", "nghe-point"),
-    ("B03", "Nội dung khái quát của đoạn hội thoại là gì?\nA. Thảo luận ba chủ đề trong cuộc họp\nB. Lên kế hoạch đi du lịch", "A", "TN", "2", "", "", "[1] 今日の会議は三つのテーマについて話し合います。\n[2] はい、まず予算からですね。", "[1] Cuộc họp hôm nay sẽ bàn về ba chủ đề.\n[2] Vâng, trước tiên là ngân sách.", "CLO2", "", "", "nghe-gaiyo"),
-    ("B03", "Cách nói nào lịch sự nhất để xin lỗi?\nA. すみません、少し遅れます。\nB. ごめん、遅れる。", "A", "TN", "2", "", "", "[1] 会議に少し遅れそうです。", "[1] Có vẻ tôi sẽ đến họp muộn một chút.", "CLO2", "", "", "nghe-hatsuwa"),
-    ("B03", "Chọn câu đáp ngay:\nA. ぜひ行きましょう。\nB. 私は先生です。", "A", "TN", "2", "", "", "[1] 明日、一緒に映画を見に行きませんか。", "[1] Ngày mai cùng đi xem phim không?", "CLO2", "", "", "nghe-sokuji"),
-    ("B03", "Hai người đang bàn về điều gì?\nA. Địa điểm đi du lịch tuần tới\nB. Kế hoạch học tiếng Nhật", "A", "TN", "3", "", "", "[1] 来週の旅行、どこに行きますか。\n[2] 京都に行きたいです。天気がいいといいですね。\n[1] そうですね。", "[1] Chuyến du lịch tuần tới, bạn đi đâu?\n[2] Tôi muốn đi Kyoto. Thời tiết đẹp thì tốt quá.\n[1] Đúng vậy.", "CLO2", "", "", "nghe-tonghop"),
-    ("B03", "Viết một đoạn văn 80–100 chữ về kế hoạch cuối tuần của bạn.", "", "TL", "3", "", "Đủ ý, đúng ngữ pháp, từ vựng phù hợp", "", "", "CLO3", "", "", "viet-sakubun"),
-    ("B03", "Viết lại câu sau bằng thể lịch sự (丁寧語):\n友達が来た。", "", "TL", "2", "", "友達が来ました。", "", "", "CLO3", "", "", "viet-vietlai"),
-    ("B03", "Trong tiếng Nhật thương mại, 「御社」 dùng để chỉ:\nA. Công ty của đối phương\nB. Công ty của mình", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "cn-kienthuc"),
+    ("B01", "{試験|しけん}の{結果|けっか}が悪かった。\nA. おけばよかった\nB. おくべきだ", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-chon", "N5", "goi"),
+    ("B01", "「インターンシップを通して」と同じ意味はどれですか。\nA. 間に\nB. おかげで", "B", "TN", "2", "私は先月、インターンシップに参加しました。", "", "", "", "CLO1", "", "", "doc-noidung", "N5", "dokkai"),
+    ("B01", "Câu đúng/sai:\na) 私は学生です。\nb) 本を読むです。", "ĐS", "DS", "2", "", "", "", "", "CLO1", "", "", "np-dungsai", "N5", "goi"),
+    ("B01", "Thư viện được xây dựng năm 1990.", "A", "TN", "2", "Thư viện trường được xây dựng năm 1990 và mở rộng năm 2015.", "", "", "", "CLO2", "tfng", "", "doc-tfng", "N5", "dokkai"),
+    ("B01", "Đoạn 1\nA. Lợi ích của thư viện\nB. Lịch sử xây dựng\nC. Cách mượn sách", "A", "TN", "2", "Đoạn 1: Nhiều sinh viên chọn học ở thư viện vì yên tĩnh.\nĐoạn 2: Thư viện có nhiều sách mới.", "", "", "", "CLO2", "noitieude", "", "doc-tieude", "N5", "dokkai"),
+    ("B02", "Vị trí 1 trên sơ đồ tim", "động mạch chủ", "DT", "1", "", "", "", "", "CLO1", "ghinhan", "", "doc-ghinhan", "N5", "dokkai"),
+    ("B02", "Thư viện có ___ tầng.", "ba|3", "DT", "1", "", "", "", "", "CLO1", "", "2", "doc-dien", "N5", "dokkai"),
+    ("B02", "女{おんな}の人{ひと}は これから どこへ 行{い}きますか。\nA. 1かい\nB. 2かい\nC. 3かい\nD. 4かい", "B", "TN", "1", "", "くつうりば = quầy giày dép", "[3] デパートで 女{おんな}の人{ひと}と 店員{てんいん}が はなしています。\n[1] すみません、くつうりばは どこですか。\n[2] 2階{かい}に なりました。", "[3] Ở cửa hàng, người phụ nữ và nhân viên đang nói chuyện.\n[1] Xin lỗi, quầy giày ở đâu?\n[2] Đã chuyển xuống tầng 2.", "CLO1", "", "", "nghe-kadai", "N5", "choukai"),
+    ("B02", "A: どこへ行きますか。\nB: 駅へ行きます。\n\nこの会話の続きを書いてください。", "", "TL", "3", "", "会話の内容と文法の正確さ", "", "", "CLO3", "", "", "viet-traloi", "N5", "dokkai"),
+    ("B03", "「図書館」の読み方はどれですか。\nA. としょうかん\nB. としょかん", "B", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-doc", "N4", "moji"),
+    ("B03", "「学校」を漢字で書くと？\nA. 学校\nB. 学交", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "kanji-viet", "N4", "moji"),
+    ("B03", "雨が降ったので、ピクニックは___ことになった。\nA. 中止する\nB. 歓迎する", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-ngucanh", "N4", ""),
+    ("B03", "「急ぐ」と最も近い意味はどれですか。\nA. 走る\nB. 休む", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-dongnghia", "N4", ""),
+    ("B03", "Câu dùng từ đúng:\nA. 服を洗濯します。\nB. 本を洗濯します。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "tv-cachdung", "N4", ""),
+    ("B03", "Ghép 「先」 với một chữ để tạo từ có nghĩa 「giáo viên」:\n先___\nA. 生\nB. 客", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "tv-taotu", "N4", ""),
+    ("B03", "私は{学校|がっこう}___行きます。\nA. に\nB. を", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "np-trotu", "N4", ""),
+    ("B03", "「〜ことにする」の意味はどれですか。\nA. quyết định làm gì\nB. đã làm xong", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "np-ynghia", "N4", ""),
+    ("B03", "Sắp xếp thành câu đúng:\nA. 学校に 私は 毎日 行きます\nB. 私は 毎日 学校に 行きます", "B", "TN", "2", "", "", "", "", "CLO1", "", "", "np-sapxep", "N4", ""),
+    ("B03", "Trong đoạn văn, 「ので」 biểu thị điều gì?\nA. Lý do / nguyên nhân\nB. Sự tương phản", "A", "TN", "2", "雨が降ったので、試合は中止になりました。", "", "", "", "CLO2", "", "", "np-doanvan", "N4", ""),
+    ("B03", "Câu nào có lỗi sai?\nA. 昨日、映画を見ました。\nB. 先週、図書館に行きました。\nC. 明日、雨を降りました。", "C", "TN", "2", "", "", "", "", "CLO1", "", "", "np-timloi", "N4", ""),
+    ("B03", "Chọn câu đáp phù hợp cho lời nói: 今日はとても暑いですね。\nA. はい、本当に暑いですね。\nB. 私は学生です。", "A", "TN", "1", "", "", "", "", "CLO1", "", "", "ht-dap", "N4", ""),
+    ("B03", "Thư viện mở cửa mấy giờ?\nA. 9 giờ đến 17 giờ\nB. 10 giờ đến 18 giờ", "A", "TN", "2", "図書館は月曜日が休みです。開館時間は9時から17時までです。", "", "", "", "CLO2", "", "", "doc-thongtin", "N4", ""),
+    ("B03", "Điểm chung của hai bài đọc là gì?\nA. Cả hai đều nói về giao thông công cộng\nB. Cả hai đều nói về giá vé", "A", "TN", "3", "Bài 1: Tàu điện giúp tiết kiệm thời gian.\nBài 2: Tàu điện thường đông người vào giờ cao điểm.", "", "", "", "CLO2", "", "", "doc-tonghop", "N4", ""),
+    ("B03", "Luận điểm chính của tác giả là gì?\nA. Đọc sách mỗi ngày giúp suy nghĩ sâu hơn\nB. Sách giấy đang biến mất", "A", "TN", "3", "Tác giả cho rằng việc đọc sách mỗi ngày giúp con người suy nghĩ sâu hơn.", "", "", "", "CLO2", "", "", "doc-chutruong", "N4", ""),
+    ("B03", "Đúng/sai theo bài đọc:\na) Trường có 500 sinh viên.\nb) Trường có 300 sinh viên học tiếng Nhật.", "ĐS", "DS", "2", "Trường có 500 sinh viên, trong đó 200 sinh viên học tiếng Nhật.", "", "", "", "CLO2", "", "", "doc-dungsai", "N4", ""),
+    ("B03", "Người nghe cần làm gì?\nA. Đến ga lúc 10 giờ\nB. Mang theo hộ chiếu", "A", "TN", "2", "", "", "[1] 明日、何時に駅前に集合しますか。\n[2] 10時に来てください。", "[1] Ngày mai mấy giờ tập trung ở trước ga?\n[2] Hãy đến lúc 10 giờ.", "CLO2", "", "", "nghe-point", "N4", ""),
+    ("B03", "Nội dung khái quát của đoạn hội thoại là gì?\nA. Thảo luận ba chủ đề trong cuộc họp\nB. Lên kế hoạch đi du lịch", "A", "TN", "2", "", "", "[1] 今日の会議は三つのテーマについて話し合います。\n[2] はい、まず予算からですね。", "[1] Cuộc họp hôm nay sẽ bàn về ba chủ đề.\n[2] Vâng, trước tiên là ngân sách.", "CLO2", "", "", "nghe-gaiyo", "N4", ""),
+    ("B03", "Cách nói nào lịch sự nhất để xin lỗi?\nA. すみません、少し遅れます。\nB. ごめん、遅れる。", "A", "TN", "2", "", "", "[1] 会議に少し遅れそうです。", "[1] Có vẻ tôi sẽ đến họp muộn một chút.", "CLO2", "", "", "nghe-hatsuwa", "N4", ""),
+    ("B03", "Chọn câu đáp ngay:\nA. ぜひ行きましょう。\nB. 私は先生です。", "A", "TN", "2", "", "", "[1] 明日、一緒に映画を見に行きませんか。", "[1] Ngày mai cùng đi xem phim không?", "CLO2", "", "", "nghe-sokuji", "N4", ""),
+    ("B03", "Hai người đang bàn về điều gì?\nA. Địa điểm đi du lịch tuần tới\nB. Kế hoạch học tiếng Nhật", "A", "TN", "3", "", "", "[1] 来週の旅行、どこに行きますか。\n[2] 京都に行きたいです。天気がいいといいですね。\n[1] そうですね。", "[1] Chuyến du lịch tuần tới, bạn đi đâu?\n[2] Tôi muốn đi Kyoto. Thời tiết đẹp thì tốt quá.\n[1] Đúng vậy.", "CLO2", "", "", "nghe-tonghop", "N4", ""),
+    ("B03", "Viết một đoạn văn 80–100 chữ về kế hoạch cuối tuần của bạn.", "", "TL", "3", "", "Đủ ý, đúng ngữ pháp, từ vựng phù hợp", "", "", "CLO3", "", "", "viet-sakubun", "N4", ""),
+    ("B03", "Viết lại câu sau bằng thể lịch sự (丁寧語):\n友達が来た。", "", "TL", "2", "", "友達が来ました。", "", "", "CLO3", "", "", "viet-vietlai", "N4", ""),
+    ("B03", "Trong tiếng Nhật thương mại, 「御社」 dùng để chỉ:\nA. Công ty của đối phương\nB. Công ty của mình", "A", "TN", "2", "", "", "", "", "CLO1", "", "", "cn-kienthuc", "N4", ""),
 ]
 
 
@@ -2655,11 +2665,13 @@ def update_question(qid, payload, status_raw=""):
     with closing(sqlite3.connect(DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("""UPDATE questions SET chapter_id=?, bloom=?, qtype=?, content=?, options=?, answer=?, solution=?,
-                        transcript=?, translation=?, passage=?, passage_id=?, clo=?, tags=?, word_limit=?, status=?, task=? WHERE id=?""",
+                        transcript=?, translation=?, passage=?, passage_id=?, clo=?, tags=?, word_limit=?, status=?, task=?,
+                        jlpt_level=?, section=? WHERE id=?""",
                      (payload["chapter_id"], payload["bloom"], payload["qtype"], payload["content"], payload["options"],
                       payload["answer"], payload["solution"], payload["transcript"], payload["translation"],
                       payload.get("passage", ""), pid, payload["clo"],
-                      payload["tags"], payload["word_limit"], status, payload["task"], qid))
+                      payload["tags"], payload["word_limit"], status, payload["task"],
+                      payload.get("jlpt_level", ""), payload.get("section", ""), qid))
         conn.commit()
 
 
@@ -2681,14 +2693,14 @@ def export_row(r):
         answer = " ".join("Đ" if c == "D" else "S" for c in answer)
     return [r["code"], r["chapter_code"], "\n".join(lines), answer, qtype, str(r["bloom"]), r["passage"],
             r["solution"], r["transcript"], r["translation"], r["clo"], ", ".join(tags_list(r["tags"])), str(r["word_limit"] or ""),
-            r["task"], STATUSES.get(r["status"], "")]
+            r["task"], r["jlpt_level"] or "", r["section"] or "", STATUSES.get(r["status"], "")]
 
 
 def export_questions_csv(textbook_id, chapter_id=None):
     """Xuất câu hỏi của một giáo trình (tùy chọn một chương) ra CSV cùng cột với file nhập.
     Có cột Mã câu: nhập lại file đã sửa sẽ cập nhật đúng câu đó."""
     sql = """SELECT qs.id, qs.code, qs.qtype, qs.bloom, qs.content, qs.options, qs.answer, qs.solution, qs.transcript, qs.translation, qs.clo,
-             qs.tags, qs.word_limit, qs.status, qs.task, ch.code AS chapter_code,
+             qs.tags, qs.word_limit, qs.status, qs.task, qs.jlpt_level, qs.section, ch.code AS chapter_code,
              COALESCE((SELECT p.content FROM passages p WHERE p.id = qs.passage_id), qs.passage, '') AS passage
              FROM questions qs JOIN chapters ch ON ch.id = qs.chapter_id WHERE ch.textbook_id = ?"""
     args = [int(textbook_id)]
