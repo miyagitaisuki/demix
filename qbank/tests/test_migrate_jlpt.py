@@ -104,6 +104,41 @@ def test_report_and_queue_content(tmp_path):
     assert rows[0]["reason"]
 
 
+def test_dry_run_never_alters_schema_on_legacy_db(tmp_path):
+    """DB cũ chưa có jlpt_level/section: dry-run phải đọc bằng '' và KHÔNG ALTER."""
+    db = make_db(tmp_path, base_rows())
+    conn = sqlite3.connect(db)
+    # dựng lại bảng questions y như DB cũ: thiếu 2 cột R1/R2
+    conn.executescript("""
+        PRAGMA foreign_keys=OFF;
+        ALTER TABLE questions RENAME TO q_old;
+        CREATE TABLE questions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, chapter_id INTEGER,
+            bloom INTEGER NOT NULL DEFAULT 1, qtype TEXT NOT NULL DEFAULT 'TN',
+            content TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]', answer TEXT NOT NULL DEFAULT '',
+            solution TEXT NOT NULL DEFAULT '', transcript TEXT NOT NULL DEFAULT '',
+            translation TEXT NOT NULL DEFAULT '', passage TEXT NOT NULL DEFAULT '',
+            clo TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'nhap', task TEXT NOT NULL DEFAULT '',
+            word_limit INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO questions SELECT id,code,chapter_id,bloom,qtype,content,options,answer,solution,
+            transcript,translation,passage,clo,tags,status,task,word_limit FROM q_old;
+        DROP TABLE q_old;
+    """)
+    conn.commit()
+    before = [r[1] for r in conn.execute("PRAGMA table_info(questions)")]
+    conn.close()
+
+    res = mj.run(str(db), str(tmp_path / "out"))
+    assert res["total"] == 4
+
+    conn = sqlite3.connect(db)
+    after = [r[1] for r in conn.execute("PRAGMA table_info(questions)")]
+    conn.close()
+    assert "jlpt_level" not in before and "section" not in before
+    assert after == before, "dry-run không được đổi schema"
+
+
 # --- apply -----------------------------------------------------------------
 
 def test_apply_creates_backup_with_expected_name(tmp_path):
