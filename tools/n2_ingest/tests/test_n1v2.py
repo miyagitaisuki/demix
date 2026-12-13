@@ -103,12 +103,22 @@ def test_crosscheck_marks_disputed():
 def _stub_http(monkeypatch, text):
     req = types.ModuleType("requests")
     resp = types.SimpleNamespace(status_code=200, text=text,
+                                 content=text.encode("utf-8"), encoding="utf-8",
+                                 apparent_encoding="utf-8",
                                  raise_for_status=lambda: None)
     req.get = lambda *a, **k: resp
     monkeypatch.setitem(sys.modules, "requests", req)
     tr = types.ModuleType("trafilatura")
     tr.extract = lambda html, **k: text
     monkeypatch.setitem(sys.modules, "trafilatura", tr)
+
+
+def test_decode_gbk_when_header_lies():
+    from n2_ingest.fetch import _decode
+    raw = "北京新东方".encode("gbk")
+    fake = types.SimpleNamespace(content=raw, encoding="latin-1",
+                                 apparent_encoding="gbk", text=raw.decode("latin-1"))
+    assert "北京" in _decode(fake)
 
 
 def test_fetch_mock_domains(corpus, monkeypatch):
