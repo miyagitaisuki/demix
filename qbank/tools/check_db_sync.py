@@ -26,10 +26,10 @@ COLUMN_TO_HEADER = {
     "code": "Mã câu", "chapter_id": "Mã chương", "content": "Nội dung", "options": "Nội dung", "answer": "Đáp án",
     "qtype": "Loại", "bloom": "Mức", "passage": "Đoạn văn", "solution": "Lời giải", "transcript": "Transcript",
     "translation": "Dịch", "clo": "CLO", "tags": "Thẻ", "word_limit": "Số từ", "status": "Trạng thái", "task": "Dạng bài",
+    "jlpt_level": "JLPT", "section": "Phần thi",
 }
 # cột do app tự quản lý, không nằm trong file nhập (hình/âm thanh, điểm, rubric, khóa nội bộ)
-NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric",
-                "jlpt_level", "section"}  # PR-R1: app quản lý, chưa đưa vào bộ nhập/xuất
+NOT_IMPORTED = {"id", "passage_id", "media", "points", "rubric"}
 
 
 def question_columns(src):
