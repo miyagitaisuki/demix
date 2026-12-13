@@ -48,8 +48,12 @@ def refuse_url(url: str, allowlist: list[str]) -> str:
 
 
 def _decode(r) -> str:
-    """Đoán encoding khi server báo sai (xdf dùng GBK nhưng header latin)."""
-    raw = r.content
+    """Đoán encoding khi server báo sai (xdf dùng GBK nhưng header latin).
+
+    Chấp nhận cả object chỉ có .text (mock/fixture) — khi đó trả nguyên văn."""
+    raw = getattr(r, "content", None)
+    if raw is None:
+        return getattr(r, "text", "") or ""
     try:
         t = raw.decode(r.encoding or "utf-8")
     except (UnicodeDecodeError, LookupError):
