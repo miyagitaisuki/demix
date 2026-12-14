@@ -27,6 +27,16 @@ tools/n2_ingest/.venv/Scripts/python tools/n2_ingest_cli.py --apply   # ghi 02_c
 Xuất `02_cleaned_json/<task>.json` (20 task) + `manifest.csv` (file, task,
 số dòng, sha, nguồn, disputed) — vào corpus, ngoài Git.
 
+## Pipeline một lệnh N1v2 → N2v2 + báo cáo 04_reports/
+```
+C:/Python315/python.exe tools/n2_pipeline.py                 # dry-run toàn tuyến
+C:/Python315/python.exe tools/n2_pipeline.py --apply-ingest  # ghi 02_cleaned_json/ + manifest.csv
+C:/Python315/python.exe tools/n2_pipeline.py --apply-ingest --apply-db  # + backup & nạp DB status=nhap
+```
+Mọi lần chạy đều ghi `04_reports/n2v2-review-<timestamp>.md` (bảng đạt/review + lý do + nguồn).
+Chống trùng dùng khóa bất biến thứ tự (`canonical_key` trong `qc_apply.py`:
+cắt dòng `X. ...`, sắp xếp options) vì `balance_batch_answers` xáo A–D sau QC.
+
 ## Test
 ```
 C:/Python315/python.exe -m pytest tools/n2_ingest/tests -q   # fixtures synthetic + mock HTTP

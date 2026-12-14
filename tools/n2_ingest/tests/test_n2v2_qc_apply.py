@@ -66,6 +66,25 @@ def test_qc_audit_errors_and_veto_block():
     assert not ok and any("veto" in w for w in why)
 
 
+def test_canonical_key_ignores_option_order():
+    p1 = qc_apply.build_payload(_row(question="問?", choices=["a", "b", "c", "d"]), 1)
+    p2 = dict(p1, options=["d", "c", "b", "a"], answer="D",
+              content="問?\nD. d\nC. c\nB. b\nA. a")
+    assert qc_apply.canonical_key(p1["content"], p1["options"]) == \
+        qc_apply.canonical_key(p2["content"], p2["options"])
+
+
+def test_qc_catches_shuffled_twin_in_db():
+    r = _row(question="問?", choices=["a", "b", "c", "d"])
+    p = qc_apply.build_payload(r, 1)
+    twin = qc_apply.canonical_key("問?\nB. b\nA. a\nD. d\nC. c",
+                                        ["b", "a", "d", "c"])
+    ok, why = qc_apply.qc_one(r, p, audit_fn=lambda q, **k: [],
+                               score_fn=lambda q: {"final_score": 90},
+                               db_keys={twin}, batch_keys=set())
+    assert not ok and any("trùng y hệt kho" in w for w in why)
+
+
 def test_qc_exact_and_near_dup_block():
     r = _row(question="同じ文です123456789", choices=["a1", "b1", "c1", "d1"])
     p = qc_apply.build_payload(r, 1)
@@ -74,9 +93,7 @@ def test_qc_exact_and_near_dup_block():
                                db_keys=set(), batch_keys={"x"})
     # batch_keys khác key → vẫn đạt (không chặn nhầm)
     assert ok
-    from validation import dup_key  # type: ignore  # noqa: E402  (qbank nhẹ, có sẵn khi chạy từ repo)
-
-    k = dup_key(p["content"], p["options"])
+    k = qc_apply.canonical_key(p["content"], p["options"])
     ok, why = qc_apply.qc_one(r, p, audit_fn=lambda q, **k: [],
                                score_fn=lambda q: {"final_score": 90},
                                db_keys={k}, batch_keys=set())
