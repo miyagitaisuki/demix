@@ -18,12 +18,18 @@ cd "$QB" || {
     exit 1
 }
 
-if command -v python3 >/dev/null 2>&1; then
-    PY=python3
+# Ưu tiên interpreter của dự án (tránh python3 Hermes thiếu docx làm gate crash).
+# Đổi máy chỉ cần export QBANK_PY trỏ đúng Python có đủ lib; không hard-code chết.
+if [ -n "${QBANK_PY:-}" ] && command -v "$QBANK_PY" >/dev/null 2>&1; then
+    PY=$QBANK_PY
+elif [ -x "C:/Python315/python.exe" ]; then
+    PY="C:/Python315/python.exe"
 elif command -v python >/dev/null 2>&1; then
     PY=python
+elif command -v python3 >/dev/null 2>&1; then
+    PY=python3
 else
-    echo "pre-commit: không tìm thấy python3/python — chặn commit (không thể kiểm tra đồng bộ)." >&2
+    echo "pre-commit: không tìm thấy Python khả dụng (QBANK_PY/python/python3) — chặn commit (không thể kiểm tra đồng bộ)." >&2
     exit 1
 fi
 
