@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -45,6 +46,33 @@ _FALLBACK_PART = {
     "nghe-gaiyo": "choukai", "nghe-hatsuwa": "choukai",
     "nghe-sokuji": "choukai", "nghe-tonghop": "choukai",
 }
+
+
+_OPT_LINE_RE = re.compile(r"(?m)^[A-D]\.\s.*$")
+
+
+def _dup_key_fallback(content, options):
+    import re as _re
+
+    _ignore = _re.compile(r"[\s。、，．,.!?！？「」『』“”\"'()（）]+")
+    return _ignore.sub("", (str(content) + "".join(str(o) for o in options)).lower())
+
+
+def canonical_key(content, options) -> str:
+    """Khóa chống trùng bất biến với thứ tự phương án.
+
+    `balance_batch_answers` xáo trộn A–D sau QC, nên khóa chặn trùng phải
+    loại bỏ thứ tự: cắt các dòng `X. ...` khỏi content, sắp xếp options.
+    Không có sắp xếp này, chạy lại pipeline sẽ nạp trùng 13/20 câu
+    (twin shuffled chỉ đạt SequenceMatcher 0.68–0.92).
+    """
+    stem = _OPT_LINE_RE.sub("", str(content or ""))
+    opts = sorted(str(o) for o in (options or []))
+    try:
+        from validation import dup_key as _dup_key  # type: ignore
+    except ImportError:
+        return _dup_key_fallback(stem, opts)
+    return _dup_key(stem, opts)
 
 
 def task_to_section(task: str) -> str:
@@ -195,18 +223,8 @@ def qc_one(
     # kiểm tra khi caller truyền clean_fn? Giữ chữ ký gọn: bỏ qua ở unit-test.
     # (run() sẽ gọi clean_question trước insert và đẩy lỗi vào review.)
 
-    # 3) trùng y hệt (dup_key) trong batch + DB.
-    try:
-        from validation import dup_key as _dup_key  # type: ignore
-    except ImportError:
-        import re as _re
-
-        _ignore = _re.compile(r"[\s。、，．,.!?！？「」『』“”\"'()（）]+")
-
-        def _dup_key(content, options):  # type: ignore[no-redef]
-            return _ignore.sub("", (str(content) + "".join(str(o) for o in options)).lower())
-
-    key = _dup_key(payload.get("content", ""), payload.get("options") or [])
+    # 3) trùng y hệt (khóa bất biến thứ tự) trong batch + DB.
+    key = canonical_key(payload.get("content", ""), payload.get("options") or [])
     if batch_keys is not None and key in batch_keys:
         reasons.append("trùng y hệt trong lô")
     if db_keys is not None and key in db_keys:
@@ -248,16 +266,7 @@ def qc_one(
 
 
 def _load_db_index(db_path: str) -> tuple[set, list]:
-    """Trả (dup_keys, norm_texts) của toàn kho để chống trùng."""
-    try:
-        from validation import dup_key as _dup_key  # type: ignore
-    except ImportError:
-        import re as _re
-
-        _ignore = _re.compile(r"[\s。、，．,.!?！？「」『』“”\"'()（）]+")
-
-        def _dup_key(content, options):  # type: ignore[no-redef]
-            return _ignore.sub("", (str(content) + "".join(str(o) for o in options)).lower())
+    """Trả (dup_keys, norm_texts) của toàn kho để chống trùng (khóa bất biến thứ tự)."""
 
     keys: set = set()
     texts: list = []
@@ -270,7 +279,7 @@ def _load_db_index(db_path: str) -> tuple[set, list]:
                 opts = _json.loads(options_json)
             except ValueError:
                 opts = []
-            k = _dup_key(content, opts if isinstance(opts, list) else [])
+            k = canonical_key(content, opts if isinstance(opts, list) else [])
             keys.add(k)
             texts.append(k)
     finally:
@@ -367,13 +376,8 @@ def run(
             review.append({"task": r.get("task"), "question": str(r.get("question"))[:80],
                            "reasons": why, "sources": r.get("sources")})
             continue
-        try:
-            from validation import dup_key as _dup_key  # type: ignore
-
-            batch_keys.add(_dup_key(payload["content"], payload["options"]))
-        except ImportError:
-            batch_keys.add(payload["content"] + "".join(payload["options"]))
-        batch_texts.append(payload["content"] + "".join(payload["options"]))
+        batch_keys.add(canonical_key(payload["content"], payload["options"]))
+        batch_texts.append(canonical_key(payload["content"], payload["options"]))
         accepted.append((r, payload))
 
     # Cân bằng đáp án (khóa np-sapxep) cho lô đạt.
