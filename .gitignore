@@ -48,3 +48,6 @@ google_token.json
 !qbank/mau_goc/
 !qbank/mau_nhap/
 !qbank/templates/
+
+# PDF giáo trình tải cục bộ
+giaotrinh/pdf/
